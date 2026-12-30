@@ -1,0 +1,9 @@
+// Optional APT pre-install audit hook template for DoorScan.
+// Install to: /etc/apt/apt.conf.d/99doorscan-audit
+//
+// Default mode is WARN-ONLY: prints audit summaries and highlights HIGH/CRITICAL
+// findings to stderr without blocking unattended-upgrades, GUI centers, or non-TTY runs.
+DPkg::Pre-Install-Pkgs {
+    "/usr/local/bin/doorscan-apt-hook";
+};
+DPkg::Tools::Options::/usr/local/bin/doorscan-apt-hook::Version "2";

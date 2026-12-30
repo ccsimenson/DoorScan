@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "doorscan"
+version = "0.1.0"
+description = "Trust-first Linux software auditor and update inspector for .deb, .tar.*, apt, and Electron .asar archives"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+dependencies = []
+
+[project.optional-dependencies]
+rich = ["rich>=13.0"]
+zstd = ["zstandard>=0.21"]
+ui = ["PyQt6>=6.4"]
+
+[project.scripts]
+doorscan = "doorscan.cli:main"
+doorscan-gui = "doorscan.ui:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

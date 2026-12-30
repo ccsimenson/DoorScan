@@ -1,0 +1,13 @@
+#!/usr/bin/env sh
+# DoorScan APT DPkg::Pre-Install-Pkgs Version 2 hook wrapper.
+# Warn-only by default; never prompts interactively unless --interactive is passed
+# AND stdin is a real TTY.
+set -eu
+
+# If doorscan is installed in PATH, invoke it directly; otherwise fall back to PYTHONPATH.
+if command -v doorscan >/dev/null 2>&1; then
+    exec doorscan apt-hook "$@"
+fi
+
+DOORSCAN_SRC="${DOORSCAN_SRC:-/home/corysimenson/Coding_Projects/DoorScan/src}"
+exec env PYTHONPATH="${DOORSCAN_SRC}" python3 -m doorscan apt-hook "$@"

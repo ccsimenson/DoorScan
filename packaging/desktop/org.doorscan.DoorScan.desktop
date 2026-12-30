@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=DoorScan
+GenericName=Software Package Auditor
+Comment=Trust-first read-only auditor for .deb, tarball, APT, and Electron .asar packages
+Exec=doorscan-gui %F
+Icon=security-high
+Terminal=false
+Categories=System;Security;Utility;Qt;
+MimeType=application/vnd.debian.binary-package;application/x-compressed-tar;application/x-xz-compressed-tar;application/zstd;
+StartupWMClass=org.doorscan.DoorScan
+Keywords=deb;apt;audit;security;asar;electron;package;

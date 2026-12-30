@@ -1,0 +1,12 @@
+# Optional systemd --user .path alternative template.
+# Prefer doorscan-watcher.service (which uses Linux inotify IN_CLOSE_WRITE | IN_MOVED_TO
+# to avoid scanning partially downloaded .part/.crdownload browser files).
+[Unit]
+Description=Watch ~/Downloads for new software archives (DoorScan)
+
+[Path]
+PathModified=%h/Downloads
+PathModified=%h/Downloads/deb_files
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,14 @@
+# KDE Plasma 5/6 Dolphin right-click service menu for DoorScan.
+# Plasma 5 install path: ~/.local/share/kservices5/ServiceMenus/doorscan-dolphin-servicemenu.desktop
+# Plasma 6 install path: ~/.local/share/kio/servicemenus/doorscan-dolphin-servicemenu.desktop
+[Desktop Entry]
+Type=Service
+X-KDE-ServiceTypes=KonqPopupMenu/Plugin
+MimeType=application/vnd.debian.binary-package;application/x-compressed-tar;application/x-xz-compressed-tar;application/zstd;application/x-tar;application/x-bzip-compressed-tar;
+Actions=scanWithDoorScan;
+X-KDE-Priority=TopLevel
+
+[Desktop Action scanWithDoorScan]
+Name=Scan with DoorScan
+Icon=security-high
+Exec=doorscan-gui %f
