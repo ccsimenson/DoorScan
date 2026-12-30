@@ -285,7 +285,7 @@ def format_report_text(report: AuditReport) -> str:
             loc = f" @ {f.path}" if f.path else ""
             if f.line is not None:
                 loc += f":{f.line}"
-            pts = f"+{f.score}" if f.score else "floor"
+            pts = f"+{f.score}" if f.score else ("floor" if f.category == "compound_escalation" else "0")
             lines.append(f"  [{f.severity}] {f.rule_id} ({pts}): {f.title}{loc}")
             if f.evidence:
                 lines.append(f"      Evidence: {f.evidence}")

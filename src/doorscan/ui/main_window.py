@@ -1205,7 +1205,8 @@ class MainWindow(QMainWindow):
 
             rule_item = QTableWidgetItem(f.rule_id)
             rule_item.setFont(monospace_font(9))
-            score_item = QTableWidgetItem(f"+{f.score}" if f.score else "floor")
+            pts_txt = f"+{f.score}" if f.score else ("floor" if f.category == "compound_escalation" else "0")
+            score_item = QTableWidgetItem(pts_txt)
             score_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             sum_item = QTableWidgetItem(f.title)
             path_item = QTableWidgetItem(f.path or "")

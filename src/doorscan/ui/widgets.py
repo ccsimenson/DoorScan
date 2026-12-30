@@ -305,7 +305,12 @@ class FindingsTable(QWidget):
             rule_item = QTableWidgetItem(f.rule_id)
             rule_item.setFont(monospace_font(9))
 
-            score_text = f"+{f.score}" if f.score else "floor"
+            if f.score:
+                score_text = f"+{f.score}"
+            elif f.category == "compound_escalation":
+                score_text = "floor"
+            else:
+                score_text = "0"
             score_item = _SortableItem(score_text, f.score)
             score_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
@@ -346,8 +351,9 @@ class FindingsTable(QWidget):
         finding = item.data(Qt.ItemDataRole.UserRole)
         if not isinstance(finding, Finding):
             return
+        pts_lbl = f"+{finding.score}" if finding.score else ("escalation floor" if finding.category == "compound_escalation" else "0")
         lines = [
-            f"Rule     : {finding.rule_id} [{finding.severity}] ({'+' + str(finding.score) if finding.score else 'escalation floor'})",
+            f"Rule     : {finding.rule_id} [{finding.severity}] ({pts_lbl})",
             f"Category : {finding.category}",
             f"Summary  : {finding.title}",
             f"Detail   : {finding.detail}",
