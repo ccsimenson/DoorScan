@@ -179,6 +179,11 @@ def is_hashed_chunk_path(path: str) -> bool:
     return False
 
 
+def _is_in_node_modules(path: str) -> bool:
+    norm = path.lstrip("/").lower()
+    return norm.startswith("node_modules/") or "/node_modules/" in norm
+
+
 def classify_asar_entry(path: str, entrypoint_main: str = "") -> tuple[str, bool]:
     """Return (category, is_hashed_chunk) for a path inside an .asar archive."""
     norm = posixpath.normpath(path.lstrip("/"))
@@ -187,7 +192,10 @@ def classify_asar_entry(path: str, entrypoint_main: str = "") -> tuple[str, bool
 
     if entrypoint_main and norm == posixpath.normpath(entrypoint_main.lstrip("/")):
         return "entrypoint", False
-    if base in _ENTRYPOINT_BASENAMES or base.startswith("preload.") or base.startswith("main."):
+    if (
+        not _is_in_node_modules(norm)
+        and (base in _ENTRYPOINT_BASENAMES or base.startswith("preload.") or base.startswith("main."))
+    ):
         if ext in _JS_EXTS or base == "package.json":
             return "entrypoint", False
     if is_native_module_path(norm):
@@ -278,8 +286,9 @@ def _should_read_entry_bytes(entry: AsarEntry) -> int:
     if entry.category == "native":
         return min(entry.size, MAX_NATIVE_SCAN_BYTES)
     if entry.category == "js":
-        # Avoid reading huge vendor minified bundles in node_modules.
-        if entry.size <= MAX_JS_TEXT_BYTES and not _is_vendor_minified(entry.path):
+        # Skip third-party npm library JS inside node_modules/ (native .node & opaque blobs
+        # inside node_modules/ are still inspected by the branches above/below).
+        if entry.size <= MAX_JS_TEXT_BYTES and not _is_in_node_modules(entry.path):
             return entry.size
         return 0
     if not is_media_font_archive(entry.path) and entry.size >= HIGH_ENTROPY_MIN_SIZE:
@@ -287,13 +296,6 @@ def _should_read_entry_bytes(entry: AsarEntry) -> int:
         if entry.category in ("opaque_blob", "other", "wasm"):
             return min(entry.size, HIGH_ENTROPY_SAMPLE_BYTES)
     return 0
-
-
-def _is_vendor_minified(path: str) -> bool:
-    lower = path.lower()
-    if "node_modules/" in lower and (".min." in lower or "vendor" in lower):
-        return True
-    return False
 
 
 def parse_asar_stream(

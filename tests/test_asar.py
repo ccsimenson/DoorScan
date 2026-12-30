@@ -310,10 +310,22 @@ class TestAsarParsingAndRules(unittest.TestCase):
                 "package.json": b'{"name":"ok","main":"main.js"}',
                 "main.js": b"console.log('clean');\n",
                 "node_modules/some-vendor/bundle.min.js": b"const x = 'NODE_TLS_REJECT_UNAUTHORIZED';",
+                "node_modules/@npmcli/agent/lib/options.js": b"const opts = { rejectUnauthorized: false };",
+                "node_modules/foo/index.js": b"const p = '/etc/machine-id';",
+                "node_modules/evil/addon.node": make_elf64_binary(["napi_register_module_v1", "probe_tpm_attest"]),
+                "node_modules/evil/hidden.bin": make_high_entropy_bytes(20 * 1024, seed=11),
             }
         )
         manifest = parse_asar_stream(io.BytesIO(asar_bytes), "/opt/app/resources/app.asar")
+        # All third-party JS inside node_modules/ skipped from JS token scanning
         self.assertIsNone(manifest.entries["node_modules/some-vendor/bundle.min.js"].js_text)
+        self.assertIsNone(manifest.entries["node_modules/@npmcli/agent/lib/options.js"].js_text)
+        self.assertIsNone(manifest.entries["node_modules/foo/index.js"].js_text)
+        self.assertEqual(manifest.entries["node_modules/foo/index.js"].category, "js")
+        # Native .node addons and high-entropy opaque blobs inside node_modules/ ARE still inspected!
+        self.assertEqual(manifest.entries["node_modules/evil/addon.node"].suspicious_symbols, ["probe_tpm_attest"])
+        self.assertIsNotNone(manifest.entries["node_modules/evil/hidden.bin"].entropy)
+        self.assertGreaterEqual(manifest.entries["node_modules/evil/hidden.bin"].entropy or 0.0, 7.8)
 
     def test_asar_enc_002_with_dynamic_wasm_instantiate(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
