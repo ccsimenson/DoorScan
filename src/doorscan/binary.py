@@ -85,6 +85,10 @@ MEDIA_FONT_ARCHIVE_EXTS: frozenset[str] = frozenset(
 
 OPAQUE_BLOB_EXTS: frozenset[str] = frozenset({".bin", ".dat", ".enc"})
 
+# Standard TensorFlow.js quantized model weight shards (e.g. group1-shard1of1.bin)
+# naturally exhibit ~7.9 bits/byte entropy and are not encrypted payloads.
+_TFJS_WEIGHT_SHARD_RE = re.compile(r"^group\d+-shard\d+of\d+\.bin$", re.IGNORECASE)
+
 KNOWN_BENIGN_EXTENSIONLESS: frozenset[str] = frozenset(
     {
         "license",
@@ -193,15 +197,22 @@ def is_elf_bytes(header: bytes) -> bool:
     return header.startswith(b"\x7fELF")
 
 
+def is_tfjs_weight_shard(path: str) -> bool:
+    """True for standard TensorFlow.js weight shards such as `group1-shard1of1.bin`."""
+    return bool(_TFJS_WEIGHT_SHARD_RE.match(os.path.basename(path)))
+
+
 def is_media_font_archive(path: str) -> bool:
+    if is_tfjs_weight_shard(path):
+        return True
     ext = os.path.splitext(path.lower())[1]
     return ext in MEDIA_FONT_ARCHIVE_EXTS
 
 
 def is_opaque_blob_path(path: str) -> bool:
-    """True for .bin, .dat, .enc, or extensionless files (excluding common text docs)."""
+    """True for .bin, .dat, .enc, or extensionless files (excluding common text docs & TF.js shards)."""
     base = os.path.basename(path)
-    if not base:
+    if not base or is_tfjs_weight_shard(base):
         return False
     lower = base.lower()
     _, ext = os.path.splitext(lower)

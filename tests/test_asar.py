@@ -226,11 +226,15 @@ class TestAsarParsingAndRules(unittest.TestCase):
                 "package.json": b'{"name":"ok","main":"main.js"}',
                 "main.js": b"console.log('ok');\n",
                 "assets/icon_data.bin": png_disguised_as_bin,
+                "@vscode/vscode-languagedetection/model/group1-shard1of1.bin": make_high_entropy_bytes(32 * 1024, seed=55),
             }
         )
         manifest = parse_asar_stream(io.BytesIO(asar_bytes), "/opt/app/resources/app.asar")
         self.assertTrue(manifest.entries["assets/icon_data.bin"].has_benign_magic)
         self.assertIsNone(manifest.entries["assets/icon_data.bin"].entropy)
+        tfjs_entry = manifest.entries["@vscode/vscode-languagedetection/model/group1-shard1of1.bin"]
+        self.assertEqual(tfjs_entry.category, "asset")
+        self.assertIsNone(tfjs_entry.entropy)
 
     def test_telemetry_native_wasm_unpacked_integrity_and_comp_002(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

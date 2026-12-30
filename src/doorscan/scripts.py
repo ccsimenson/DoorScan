@@ -108,6 +108,25 @@ def _format_line_ranges(line_numbers: list[int]) -> str:
     return ", ".join(ranges)
 
 
+_CHROME_SANDBOX_CHMOD_RE = re.compile(
+    r"^\s*(?:sudo\s+)?chmod\b(?:\s+-[A-Za-z]+)*\s+0?4755\s+"
+    r"(?:'[^'\n;|&]*chrome-sandbox'|\"[^\"\n;|&]*chrome-sandbox\"|[^\s\"';|&]*chrome-sandbox)\s*$"
+)
+
+
+def _is_standard_chrome_sandbox_chmod(line: str) -> bool:
+    """True only if every SUID-matching sub-command on the line is `chmod 4755 ...chrome-sandbox`."""
+    segments = [seg.strip() for seg in re.split(r"(?:&&|\|\||[;|&])", line) if seg.strip()]
+    suid_pat = SCRIPT_RULES[2][4]  # SCR-SUID-001 regex
+    matched_any = False
+    for seg in segments:
+        if suid_pat.search(seg):
+            matched_any = True
+            if not _CHROME_SANDBOX_CHMOD_RE.match(seg):
+                return False
+    return matched_any
+
+
 def analyze_script(name: str, content: str) -> ScriptInfo:
     """Inspect a maintainer script and group findings cleanly per (rule_id, script)."""
     sha = hashlib.sha256(content.encode("utf-8", errors="replace")).hexdigest()
@@ -120,9 +139,18 @@ def analyze_script(name: str, content: str) -> ScriptInfo:
             continue
         for rule_id, severity, score, title, pattern in SCRIPT_RULES:
             if pattern.search(stripped):
-                bucket = matches_by_rule.get(rule_id)
+                eff_rule = rule_id
+                eff_sev = severity
+                eff_score = score
+                eff_title = title
+                if rule_id == "SCR-SUID-001" and _is_standard_chrome_sandbox_chmod(stripped):
+                    eff_rule = "SCR-SUID-002"
+                    eff_sev = Severity.INFO.value
+                    eff_score = 0
+                    eff_title = "Sets 4755 permissions on standard Electron/Chromium chrome-sandbox"
+                bucket = matches_by_rule.get(eff_rule)
                 if bucket is None:
-                    matches_by_rule[rule_id] = (severity, score, title, [(idx, stripped)])
+                    matches_by_rule[eff_rule] = (eff_sev, eff_score, eff_title, [(idx, stripped)])
                 else:
                     bucket[3].append((idx, stripped))
 

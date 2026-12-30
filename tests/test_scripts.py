@@ -48,6 +48,21 @@ class TestMaintainerScripts(unittest.TestCase):
         self.assertIn("2-3, 5-7", apt_findings[0].detail)
         self.assertIn("+4 more", apt_findings[0].evidence or "")
 
+    def test_chrome_sandbox_chmod_4755_downgraded_while_other_suid_stays_high(self) -> None:
+        benign = "#!/bin/sh\nchmod 4755 '/opt/LM Studio/chrome-sandbox'\n"
+        info_ok = analyze_script("postinst", benign)
+        ids_ok = {f.rule_id for f in info_ok.findings}
+        self.assertIn("SCR-SUID-002", ids_ok)
+        self.assertNotIn("SCR-SUID-001", ids_ok)
+        self.assertEqual(info_ok.findings[0].score, 0)
+
+        # Chained SUID on another binary MUST still trigger SCR-SUID-001 (HIGH, +40)
+        sneaky = "#!/bin/sh\nchmod 4755 /opt/app/chrome-sandbox && chmod 4755 /usr/local/bin/backdoor\n"
+        info_bad = analyze_script("postinst", sneaky)
+        ids_bad = {f.rule_id for f in info_bad.findings}
+        self.assertIn("SCR-SUID-001", ids_bad)
+        self.assertNotIn("SCR-SUID-002", ids_bad)
+
     def test_diff_scripts(self) -> None:
         old = {"postinst": analyze_script("postinst", "#!/bin/sh\necho v1\n")}
         new = {
