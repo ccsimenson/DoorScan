@@ -5,11 +5,23 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+import re
 from typing import Any
 
 from doorscan.inspector import compute_sha256, detect_archive_format, infer_tarball_name_version
 from doorscan.store import HistoryStore
 from doorscan.watcher import default_watch_dirs, should_audit_path
+
+_ARCH_SUFFIX_RE = re.compile(
+    r"(?:[-_]?)(?:x86_64|amd64|arm64|aarch64|x64|i386|all|linux)$",
+    re.IGNORECASE,
+)
+_DEB_UNDERSCORE_VER_RE = re.compile(
+    r"^([A-Za-z0-9.+_-]+?)_v?(\d+(?:\.\d+)+(?:[-+~][A-Za-z0-9.+~]+)?)$"
+)
+_DEB_HYPHEN_VER_RE = re.compile(
+    r"^([A-Za-z0-9.+_-]+?)-v?(\d+(?:\.\d+)+(?:[-+~][A-Za-z0-9.+~]+)?)$"
+)
 
 
 @dataclass
@@ -34,15 +46,34 @@ class DownloadItem:
         return asdict(self)
 
 
-def _guess_name_from_filename(path: Path, fmt: str) -> tuple[str, str]:
+def guess_name_version_from_filename(path: Path, fmt: str) -> tuple[str, str]:
+    """Best-effort extraction of (package_name, version) for unaudited archives.
+
+    Handles standard Debian (`cursor_3.0.16_amd64.deb`, `code_1.143.1-1792691907_amd64.deb`),
+    hyphenated vendor names (`LM-Studio-0.4.26-4-x64.deb`, `discord-1.0.141.deb`), and
+    attached arch suffixes (`epson-pc-fax2-1.0.1x86_64.deb`), falling back to `'unknown'`.
+    """
     if fmt == "deb":
         stem = path.stem
-        parts = stem.split("_")
-        if len(parts) >= 2:
-            return parts[0], parts[1]
-        return stem, ""
+        cleaned = stem
+        while True:
+            nxt = _ARCH_SUFFIX_RE.sub("", cleaned)
+            if nxt == cleaned or not nxt:
+                break
+            cleaned = nxt
+
+        m_under = _DEB_UNDERSCORE_VER_RE.match(cleaned)
+        if m_under:
+            return m_under.group(1), m_under.group(2)
+
+        m_hyph = _DEB_HYPHEN_VER_RE.match(cleaned)
+        if m_hyph:
+            return m_hyph.group(1), m_hyph.group(2)
+
+        return cleaned or stem, "unknown"
+
     name, ver = infer_tarball_name_version(path.name)
-    return name, "" if ver == "unknown" else ver
+    return name, ver or "unknown"
 
 
 def scan_download_directories(
@@ -115,7 +146,7 @@ def scan_download_directories(
                     )
                 )
             else:
-                guess_name, guess_ver = _guess_name_from_filename(resolved, fmt)
+                guess_name, guess_ver = guess_name_version_from_filename(resolved, fmt)
                 prior_rows = by_pkg.get(guess_name, [])
                 prev_ver = str(prior_rows[0]["version"]) if prior_rows else ""
                 items.append(

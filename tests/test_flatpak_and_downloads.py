@@ -145,6 +145,24 @@ class TestDownloadsScanner(unittest.TestCase):
             self.assertEqual(by_name[deb2.name].previous_version, "1.0.0")
             self.assertEqual(by_name[tar1.name].archive_format, "tar.zst")
 
+    def test_guess_name_version_vendor_deb_quirks(self) -> None:
+        from doorscan.downloads import guess_name_version_from_filename
+
+        cases = [
+            ("LM-Studio-0.4.26-4-x64.deb", ("LM-Studio", "0.4.26-4")),
+            ("discord-1.0.141.deb", ("discord", "1.0.141")),
+            ("epson-pc-fax2-1.0.1x86_64.deb", ("epson-pc-fax2", "1.0.1")),
+            ("cursor_3.0.16_amd64.deb", ("cursor", "3.0.16")),
+            ("code_1.143.1-1792691907_amd64.deb", ("code", "1.143.1-1792691907")),
+            ("epson-inkjet-printer-escpr2_1.2.44-1_amd64.deb", ("epson-inkjet-printer-escpr2", "1.2.44-1")),
+            ("Zenflow.deb", ("Zenflow", "unknown")),
+            ("docker-desktop-amd64.deb", ("docker-desktop", "unknown")),
+            ("ProtonMail-desktop-beta.deb", ("ProtonMail-desktop-beta", "unknown")),
+        ]
+        for filename, expected in cases:
+            with self.subTest(filename=filename):
+                self.assertEqual(guess_name_version_from_filename(Path(filename), "deb"), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

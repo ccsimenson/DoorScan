@@ -188,7 +188,7 @@ def build_inbox_snapshot(
                 if dl.has_previous_version and dl.previous_version
                 else "New / unscanned archive"
             )
-        ver_lbl = dl.version or dl.archive_format
+        ver_lbl = dl.version or "unknown"
         queue_items.append(
             InboxQueueItem(
                 kind="download",

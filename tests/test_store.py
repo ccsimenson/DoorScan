@@ -99,6 +99,47 @@ class TestHistoryStore(unittest.TestCase):
             assert loaded is not None
             self.assertEqual(loaded.metadata.name, "legacypkg")
 
+    def test_rescan_same_sha256_overwrites_stale_findings_and_score(self) -> None:
+        from doorscan.models import Finding, Severity
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            store = HistoryStore(d / "rescan.db")
+            deb = build_deb(
+                d / "proton_1.17.0.deb",
+                package="proton-mail",
+                version="1.17.0",
+                files={"/usr/share/proton/app.txt": b"v1"},
+            )
+            stale = inspect_archive(deb, query_apt=False)
+            stale.score = 70
+            stale.risk_level = Severity.HIGH.value
+            stale.findings = [
+                Finding(
+                    rule_id="PKG-SUID-001",
+                    severity=Severity.HIGH.value,
+                    score=35,
+                    title="Old stale SUID finding",
+                    detail="Stale pre-downgrade finding",
+                )
+            ]
+            store.save_report(stale)
+            store.set_decision(stale.metadata.sha256, "approved")
+
+            # Re-scan same archive (identical sha256) with updated clean rules
+            fresh = inspect_archive(deb, query_apt=False)
+            store.save_report(fresh)
+
+            rows = store.list_history("proton-mail")
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["score"], 0)
+            self.assertEqual(rows[0]["risk_level"], Severity.LOW.value)
+            # Decision is preserved across re-scan overwrite
+            self.assertEqual(rows[0]["decision"], "approved")
+            reloaded = store.get_by_sha256(fresh.metadata.sha256)
+            assert reloaded is not None
+            self.assertNotIn("PKG-SUID-001", {f.rule_id for f in reloaded.findings})
+
 
 if __name__ == "__main__":
     unittest.main()

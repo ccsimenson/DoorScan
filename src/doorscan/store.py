@@ -95,6 +95,9 @@ class HistoryStore:
                     sha256, inspected_at, risk_level, score, provenance_class, report_json
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(sha256) DO UPDATE SET
+                    package_name = excluded.package_name,
+                    version = excluded.version,
+                    archive_format = excluded.archive_format,
                     archive_path = excluded.archive_path,
                     inspected_at = excluded.inspected_at,
                     risk_level = excluded.risk_level,

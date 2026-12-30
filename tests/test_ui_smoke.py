@@ -362,8 +362,28 @@ class TestDoorScanUISmoke(unittest.TestCase):
         self.window._open_recent_row(0, 0)
         self.assertEqual(self.window.overview_stack.currentIndex(), 1)
         self.assertIn("flaggedapp", self.window.pkg_title_label.text())
+        self.assertTrue(self.window.rescan_report_btn.isEnabled())
         self.window.show_inbox_dashboard()
         self.assertEqual(self.window.overview_stack.currentIndex(), 0)
+
+        # Auto-fit Flagged table height hugs 1 row and caps at 5 rows when 8 items exist
+        h_one = self.window.inbox_flagged_table.maximumHeight()
+        from doorscan.inbox import InboxFlaggedItem
+        snap.flagged_items = [
+            InboxFlaggedItem(
+                package_name=f"pkg{i}",
+                version="1.0",
+                risk_level="HIGH",
+                score=50,
+                reason="Test reason",
+                source="History",
+            )
+            for i in range(8)
+        ]
+        self.window.display_inbox_snapshot(snap)
+        h_eight = self.window.inbox_flagged_table.maximumHeight()
+        self.assertGreater(h_eight, h_one)
+        self.assertLessEqual(h_eight, 210)
 
 
 if __name__ == "__main__":

@@ -452,6 +452,10 @@ class MainWindow(QMainWindow):
         nav_lbl.setObjectName("MutedLabel")
         nav_row.addWidget(nav_lbl)
         nav_row.addStretch(1)
+        self.rescan_report_btn = QPushButton("Re-scan")
+        self.rescan_report_btn.setEnabled(False)
+        self.rescan_report_btn.clicked.connect(self._rescan_current_report)
+        nav_row.addWidget(self.rescan_report_btn)
         open_other_btn = QPushButton("Open Another Package…")
         open_other_btn.clicked.connect(self._pick_file_to_inspect)
         nav_row.addWidget(open_other_btn)
@@ -646,16 +650,23 @@ class MainWindow(QMainWindow):
             self.inbox_flagged_pill.set_risk("LOW", None)
             self.inbox_flagged_pill.setText("0 FLAGGED")
 
-        # 2. Flagged items pinned first
+        # 2. Flagged items pinned first (auto-fit height to exact row count, capped at 5 rows)
         self.inbox_flagged_table.setRowCount(f_cnt)
         self.inbox_flagged_table.setVisible(f_cnt > 0)
         self.inbox_flagged_clear_label.setVisible(f_cnt == 0)
         if f_cnt > 0:
             self.inbox_flagged_header.setText(f"Flagged — Requires Attention ({f_cnt} HIGH / CRITICAL)")
             self.inbox_flagged_header.setStyleSheet("font-weight: 700; font-size: 13px; color: #981b2d;")
+            visible_rows = min(f_cnt, 5)
+            hdr_h = max(self.inbox_flagged_table.horizontalHeader().height(), 28)
+            fit_h = hdr_h + visible_rows * 32 + 4
+            self.inbox_flagged_table.setMinimumHeight(fit_h)
+            self.inbox_flagged_table.setMaximumHeight(fit_h)
         else:
             self.inbox_flagged_header.setText("Flagged Items")
             self.inbox_flagged_header.setStyleSheet("font-weight: 700; font-size: 13px; color: #135e36;")
+            self.inbox_flagged_table.setMinimumHeight(0)
+            self.inbox_flagged_table.setMaximumHeight(0)
 
         for idx, fl in enumerate(snapshot.flagged_items):
             risk_item = QTableWidgetItem(f"{fl.risk_level} · {fl.score}")
@@ -812,9 +823,23 @@ class MainWindow(QMainWindow):
             self.display_report(rep)
             self.sidebar.setCurrentRow(self.PAGE_OVERVIEW)
 
+    def _rescan_current_report(self) -> None:
+        if self.current_report is None:
+            return
+        archive_path = self.current_report.metadata.archive_path
+        if not archive_path or not Path(archive_path).is_file():
+            QMessageBox.information(
+                self,
+                "Re-scan Unavailable",
+                "The original archive file is no longer present at its recorded path on disk.",
+            )
+            return
+        self.inspect_file(archive_path, query_apt=True, save_history=True)
+
     def _on_inspect_finished(self, report: AuditReport) -> None:
         self.display_report(report)
         self.refresh_history()
+        self.refresh_inbox()
         self.status_label.setText(
             f"Audited {report.metadata.name} {report.metadata.version} — {report.risk_level} (score {report.score})"
         )
@@ -832,8 +857,9 @@ class MainWindow(QMainWindow):
         self.prov_badge.set_provenance(p.classification, p.origin)
         self.prov_badge.setVisible(True)
         self.decision_badge.set_decision(self.store.get_decision(m.sha256) if m.sha256 else "")
-        can_install_deb = m.archive_format == "deb" and bool(m.archive_path) and Path(m.archive_path).is_file()
-        self.approve_install_btn.setEnabled(can_install_deb)
+        file_on_disk = bool(m.archive_path) and Path(m.archive_path).is_file()
+        self.rescan_report_btn.setEnabled(file_on_disk)
+        self.approve_install_btn.setEnabled(m.archive_format == "deb" and file_on_disk)
         self.reject_btn.setEnabled(True)
         self.export_json_btn.setEnabled(True)
 
