@@ -258,6 +258,52 @@ class TestDoorScanUISmoke(unittest.TestCase):
         self.assertIn("+filesystem=host", perm_txt)
         self.assertIn("+talk-name=org.freedesktop.Flatpak", perm_txt)
         self.assertIn("FPK-ESC-001", perm_txt)
+        self.assertTrue(self.window.fpk_update_selected_btn.isEnabled())
+
+    def test_blue_white_theme_action_dialog_and_reject_quarantine(self) -> None:
+        from doorscan.ui.theme import is_dark_palette
+        from doorscan.ui.widgets import ActionLogDialog
+
+        # Non-duplicated window title & light blue-and-white palette
+        self.assertFalse(is_dark_palette())
+        self.assertNotIn("DoorScan", self.window.windowTitle())
+
+        # ActionLogDialog streaming & completion status
+        dlg = ActionLogDialog("Test Action", ["echo", "hello"])
+        self.assertFalse(dlg.close_btn.isEnabled())
+        dlg.append_line("hello")
+        dlg.mark_finished(True, "Test Action succeeded.")
+        self.assertTrue(dlg.close_btn.isEnabled())
+        self.assertEqual(dlg.status_badge.text(), "SUCCESS")
+        dlg.deleteLater()
+
+        # Reject & quarantine updates HistoryStore decision, badge, and moves file
+        store = HistoryStore(self.db_path)
+        deb = build_deb(
+            self.dl_dir / "badpkg_1.0.0_amd64.deb",
+            package="badpkg",
+            version="1.0.0",
+            files={"/usr/share/badpkg/a.txt": b"x"},
+        )
+        rep = inspect_archive(deb, query_apt=False)
+        store.save_report(rep)
+        self.window.display_report(rep)
+        self.assertTrue(self.window.approve_install_btn.isEnabled())
+
+        q_dir = self.tmp_dir / "quarantine"
+        moved = self.window.reject_and_quarantine(
+            sha256=rep.metadata.sha256,
+            archive_path=deb,
+            move_to_quarantine=True,
+            quarantine_root=q_dir,
+        )
+        self.assertIsNotNone(moved)
+        assert moved is not None
+        self.assertFalse(deb.exists())
+        self.assertTrue(moved.is_file())
+        self.assertEqual(self.window.decision_badge.text(), "REJECTED")
+        self.assertEqual(self.window.history_table.columnCount(), 8)
+        self.assertEqual(self.window.history_table.item(0, 3).text(), "REJECTED")
 
 
 if __name__ == "__main__":

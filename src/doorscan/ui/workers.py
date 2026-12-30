@@ -8,6 +8,7 @@ from typing import Any
 
 from PyQt6.QtCore import QObject, QRunnable, pyqtSignal
 
+from doorscan.actions import run_streaming_command
 from doorscan.apt import check_staged_apt_updates
 from doorscan.diff import diff_reports
 from doorscan.downloads import scan_download_directories
@@ -24,6 +25,7 @@ class WorkerSignals(QObject):
     finished = pyqtSignal(object)
     error = pyqtSignal(str)
     progress = pyqtSignal(str)
+    output_line = pyqtSignal(str)
 
 
 class InspectWorker(QRunnable):
@@ -194,5 +196,27 @@ class FlatpakCheckWorker(QRunnable):
             self.signals.progress.emit(msg)
             items = check_flatpak_updates(include_installed=self.include_installed)
             self.signals.finished.emit(items)
+        except Exception as exc:  # pragma: no cover - surfaced to UI error handler
+            self.signals.error.emit(str(exc))
+
+
+class CommandRunnerWorker(QRunnable):
+    """Run an explicit user-approved pkexec / flatpak command with live line streaming."""
+
+    def __init__(self, action: str, command: list[str]) -> None:
+        super().__init__()
+        self.action = action
+        self.command = list(command)
+        self.signals = WorkerSignals()
+
+    def run(self) -> None:
+        try:
+            self.signals.progress.emit(f"Running {self.action}…")
+            result = run_streaming_command(
+                self.action,
+                self.command,
+                on_line=self.signals.output_line.emit,
+            )
+            self.signals.finished.emit(result)
         except Exception as exc:  # pragma: no cover - surfaced to UI error handler
             self.signals.error.emit(str(exc))

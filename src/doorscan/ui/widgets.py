@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+import shlex
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDropEvent, QSyntaxHighlighter, QTextCharFormat, QTextDocument
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -25,7 +27,14 @@ from PyQt6.QtWidgets import (
 
 from doorscan.inspector import is_supported_archive
 from doorscan.models import Finding, Severity
-from doorscan.ui.theme import diff_colors, monospace_font, provenance_colors, severity_colors
+from doorscan.ui.theme import (
+    apply_theme,
+    decision_colors,
+    diff_colors,
+    monospace_font,
+    provenance_colors,
+    severity_colors,
+)
 
 
 class SeverityBadge(QLabel):
@@ -72,6 +81,87 @@ class ProvenanceBadge(QLabel):
             f"QLabel {{ background-color: {bg}; color: {fg}; border: 1px solid {border}; "
             f"border-radius: 10px; padding: 2px 10px; font-weight: 600; font-size: 11px; }}"
         )
+
+
+class DecisionBadge(QLabel):
+    """Color-coded badge showing user decision (APPROVED / REJECTED / HELD)."""
+
+    def __init__(self, decision: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.set_decision(decision)
+
+    def set_decision(self, decision: str) -> None:
+        key = (decision or "").strip().lower()
+        if not key:
+            self.setText("")
+            self.setVisible(False)
+            return
+        bg, fg, border = decision_colors(key)
+        self.setText(key.upper())
+        self.setStyleSheet(
+            f"QLabel {{ background-color: {bg}; color: {fg}; border: 1px solid {border}; "
+            f"border-radius: 10px; padding: 2px 10px; font-weight: 700; font-size: 11px; }}"
+        )
+        self.setVisible(True)
+
+
+class ActionLogDialog(QDialog):
+    """Live streaming command output dialog for explicit pkexec / flatpak actions."""
+
+    def __init__(self, title: str, command: list[str], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.resize(740, 460)
+        apply_theme(self)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+
+        top = QHBoxLayout()
+        hdr = QLabel(title)
+        hdr.setStyleSheet("font-size: 14px; font-weight: 700;")
+        top.addWidget(hdr)
+        top.addStretch(1)
+        self.status_badge = SeverityBadge("INFO", None)
+        self.status_badge.setText("RUNNING")
+        top.addWidget(self.status_badge)
+        layout.addLayout(top)
+
+        cmd_lbl = QLabel(f"$ {shlex.join(command)}")
+        cmd_lbl.setFont(monospace_font(9))
+        cmd_lbl.setWordWrap(True)
+        cmd_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        cmd_lbl.setObjectName("MutedLabel")
+        layout.addWidget(cmd_lbl)
+
+        self.log_view = QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setFont(monospace_font(9))
+        layout.addWidget(self.log_view, 1)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        self.close_btn = QPushButton("Close")
+        self.close_btn.setObjectName("PrimaryButton")
+        self.close_btn.setEnabled(False)
+        self.close_btn.clicked.connect(self.accept)
+        btn_row.addWidget(self.close_btn)
+        layout.addLayout(btn_row)
+
+    def append_line(self, line: str) -> None:
+        self.log_view.appendPlainText(line)
+
+    def mark_finished(self, ok: bool, message: str) -> None:
+        if ok:
+            self.status_badge.set_risk("LOW", None)
+            self.status_badge.setText("SUCCESS")
+        else:
+            self.status_badge.set_risk("CRITICAL", None)
+            self.status_badge.setText("FAILED")
+        self.log_view.appendPlainText(f"\n--- {message} ---")
+        self.close_btn.setEnabled(True)
 
 
 class _SortableItem(QTableWidgetItem):

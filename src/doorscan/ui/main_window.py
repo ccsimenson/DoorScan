@@ -37,6 +37,16 @@ from PyQt6.QtWidgets import (
 )
 
 from doorscan import APP_ID, APP_NAME, __version__
+from doorscan.actions import (
+    ActionResult,
+    build_flatpak_update_command,
+    build_hold_command,
+    build_install_deb_command,
+    build_upgrade_apt_command,
+    list_held_apt_packages,
+    quarantine_archive,
+    quarantine_dir,
+)
 from doorscan.apt import UpgradablePackage
 from doorscan.binary import HIGH_ENTROPY_MIN_SIZE, HIGH_ENTROPY_THRESHOLD
 from doorscan.diff import diff_reports
@@ -46,10 +56,19 @@ from doorscan.models import AuditReport, Finding, RepoClass, Severity
 from doorscan.report import format_bytes, format_report_json
 from doorscan.risk import evaluate_risk
 from doorscan.store import HistoryStore
-from doorscan.ui.theme import apply_theme, monospace_font, severity_colors
-from doorscan.ui.widgets import DiffTextView, DropZone, FindingsTable, ProvenanceBadge, SeverityBadge
+from doorscan.ui.theme import apply_theme, decision_colors, monospace_font, severity_colors
+from doorscan.ui.widgets import (
+    ActionLogDialog,
+    DecisionBadge,
+    DiffTextView,
+    DropZone,
+    FindingsTable,
+    ProvenanceBadge,
+    SeverityBadge,
+)
 from doorscan.ui.workers import (
     AptCheckWorker,
+    CommandRunnerWorker,
     DiffWorker,
     DownloadsScanWorker,
     FlatpakCheckWorker,
@@ -117,7 +136,9 @@ class MainWindow(QMainWindow):
         self._history_rows: list[dict[str, Any]] = []
         self._download_items: list[DownloadItem] = []
         self._apt_packages: list[UpgradablePackage] = []
+        self._held_apt_packages: set[str] = set()
         self._flatpak_items: list[FlatpakAppAudit] = []
+        self._active_log_dialogs: list[ActionLogDialog] = []
 
         self._build_shell()
         self.refresh_history()
@@ -249,7 +270,22 @@ class MainWindow(QMainWindow):
         self.prov_badge = ProvenanceBadge("local")
         self.prov_badge.setVisible(False)
         top_row.addWidget(self.prov_badge)
+
+        self.decision_badge = DecisionBadge("")
+        top_row.addWidget(self.decision_badge)
         top_row.addStretch(1)
+
+        self.approve_install_btn = QPushButton("Approve && Install…")
+        self.approve_install_btn.setObjectName("PrimaryButton")
+        self.approve_install_btn.setEnabled(False)
+        self.approve_install_btn.clicked.connect(self._approve_install_current_report)
+        top_row.addWidget(self.approve_install_btn)
+
+        self.reject_btn = QPushButton("Reject / Quarantine…")
+        self.reject_btn.setObjectName("DangerButton")
+        self.reject_btn.setEnabled(False)
+        self.reject_btn.clicked.connect(self._reject_current_report)
+        top_row.addWidget(self.reject_btn)
 
         self.export_json_btn = QPushButton("Export JSON Report…")
         self.export_json_btn.setEnabled(False)
@@ -347,6 +383,10 @@ class MainWindow(QMainWindow):
         self.risk_badge.setVisible(True)
         self.prov_badge.set_provenance(p.classification, p.origin)
         self.prov_badge.setVisible(True)
+        self.decision_badge.set_decision(self.store.get_decision(m.sha256) if m.sha256 else "")
+        can_install_deb = m.archive_format == "deb" and bool(m.archive_path) and Path(m.archive_path).is_file()
+        self.approve_install_btn.setEnabled(can_install_deb)
+        self.reject_btn.setEnabled(True)
         self.export_json_btn.setEnabled(True)
 
         self.meta_sha.setText(m.sha256 or "—")
@@ -838,9 +878,9 @@ class MainWindow(QMainWindow):
         bar.addWidget(refresh_btn)
         layout.addLayout(bar)
 
-        self.history_table = QTableWidget(0, 7)
+        self.history_table = QTableWidget(0, 8)
         self.history_table.setHorizontalHeaderLabels(
-            ["ID", "Risk", "Score", "Package", "Version", "Provenance", "Inspected At"]
+            ["ID", "Risk", "Score", "Decision", "Package", "Version", "Provenance", "Inspected At"]
         )
         self.history_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.history_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -851,9 +891,9 @@ class MainWindow(QMainWindow):
         self.history_table.customContextMenuRequested.connect(self._show_history_context_menu)
         self.history_table.cellDoubleClicked.connect(self._open_history_row)
         hh = self.history_table.horizontalHeader()
-        for col in (0, 1, 2, 5):
+        for col in (0, 1, 2, 3, 6):
             hh.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
-        for col in (3, 4, 6):
+        for col in (4, 5, 7):
             hh.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
         layout.addWidget(self.history_table, 1)
 
@@ -899,6 +939,14 @@ class MainWindow(QMainWindow):
             score_item = QTableWidgetItem(str(r["score"]))
             score_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
+            dec_raw = str(r.get("decision") or "").strip()
+            dec_item = QTableWidgetItem(dec_raw.upper() if dec_raw else "—")
+            dec_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            if dec_raw:
+                d_bg, d_fg, _ = decision_colors(dec_raw)
+                dec_item.setBackground(QColor(d_bg))
+                dec_item.setForeground(QColor(d_fg))
+
             pkg_item = QTableWidgetItem(str(r["package_name"]))
             ver_item = QTableWidgetItem(str(r["version"]))
             prov_item = QTableWidgetItem(str(r["provenance_class"]))
@@ -907,10 +955,11 @@ class MainWindow(QMainWindow):
             self.history_table.setItem(idx, 0, id_item)
             self.history_table.setItem(idx, 1, risk_item)
             self.history_table.setItem(idx, 2, score_item)
-            self.history_table.setItem(idx, 3, pkg_item)
-            self.history_table.setItem(idx, 4, ver_item)
-            self.history_table.setItem(idx, 5, prov_item)
-            self.history_table.setItem(idx, 6, time_item)
+            self.history_table.setItem(idx, 3, dec_item)
+            self.history_table.setItem(idx, 4, pkg_item)
+            self.history_table.setItem(idx, 5, ver_item)
+            self.history_table.setItem(idx, 6, prov_item)
+            self.history_table.setItem(idx, 7, time_item)
 
     def _row_meta_at(self, row: int) -> dict[str, Any] | None:
         item = self.history_table.item(row, 0)
@@ -1003,6 +1052,18 @@ class MainWindow(QMainWindow):
         self.dl_scan_all_btn.setEnabled(False)
         self.dl_scan_all_btn.clicked.connect(self._audit_all_new_downloads)
         bar.addWidget(self.dl_scan_all_btn)
+
+        self.dl_install_btn = QPushButton("Approve && Install…")
+        self.dl_install_btn.setObjectName("PrimaryButton")
+        self.dl_install_btn.setEnabled(False)
+        self.dl_install_btn.clicked.connect(self._install_selected_download)
+        bar.addWidget(self.dl_install_btn)
+
+        self.dl_reject_btn = QPushButton("Reject && Quarantine…")
+        self.dl_reject_btn.setObjectName("DangerButton")
+        self.dl_reject_btn.setEnabled(False)
+        self.dl_reject_btn.clicked.connect(self._reject_selected_download)
+        bar.addWidget(self.dl_reject_btn)
 
         self.dl_search = QLineEdit()
         self.dl_search.setPlaceholderText("Filter downloads by filename, package, status, or risk…")
@@ -1124,7 +1185,10 @@ class MainWindow(QMainWindow):
         return data if isinstance(data, DownloadItem) else None
 
     def _on_download_selection_changed(self) -> None:
-        self.dl_scan_selected_btn.setEnabled(self._selected_download_item() is not None)
+        dl = self._selected_download_item()
+        self.dl_scan_selected_btn.setEnabled(dl is not None)
+        self.dl_install_btn.setEnabled(dl is not None and dl.archive_format == "deb")
+        self.dl_reject_btn.setEnabled(dl is not None)
 
     def _inspect_selected_download(self) -> None:
         dl = self._selected_download_item()
@@ -1158,6 +1222,10 @@ class MainWindow(QMainWindow):
         act_rescan = menu.addAction("Re-scan Archive")
         act_cmp = menu.addAction("Compare with Previous Version")
         act_cmp.setEnabled(dl.has_previous_version and dl.history_id is not None)
+        menu.addSeparator()
+        act_install = menu.addAction("Approve && Install (pkexec)…")
+        act_install.setEnabled(dl.archive_format == "deb")
+        act_reject = menu.addAction("Reject && Quarantine…")
         act_copy = menu.addAction("Copy File Path")
 
         chosen = menu.exec(self.downloads_table.viewport().mapToGlobal(pos))
@@ -1167,6 +1235,10 @@ class MainWindow(QMainWindow):
             self.inspect_file(dl.path)
         elif chosen == act_cmp and dl.history_id is not None:
             self.compare_history_entry_with_previous(dl.history_id, dl.package_name)
+        elif chosen == act_install:
+            self._install_selected_download()
+        elif chosen == act_reject:
+            self._reject_selected_download()
         elif chosen == act_copy:
             cb = QApplication.clipboard()
             if cb is not None:
@@ -1208,6 +1280,17 @@ class MainWindow(QMainWindow):
         self.apt_inspect_btn.clicked.connect(self._inspect_selected_apt_row)
         bar.addWidget(self.apt_inspect_btn)
 
+        self.apt_upgrade_btn = QPushButton("Approve && Upgrade…")
+        self.apt_upgrade_btn.setObjectName("PrimaryButton")
+        self.apt_upgrade_btn.setEnabled(False)
+        self.apt_upgrade_btn.clicked.connect(self._upgrade_selected_apt_row)
+        bar.addWidget(self.apt_upgrade_btn)
+
+        self.apt_hold_btn = QPushButton("Hold Package…")
+        self.apt_hold_btn.setEnabled(False)
+        self.apt_hold_btn.clicked.connect(self._toggle_hold_selected_apt_row)
+        bar.addWidget(self.apt_hold_btn)
+
         bar.addStretch(1)
         self.apt_summary_label = QLabel("Click 'Check Upgradable Packages' to inspect pending APT updates.")
         self.apt_summary_label.setObjectName("MutedLabel")
@@ -1248,6 +1331,12 @@ class MainWindow(QMainWindow):
         self.fpk_installed_btn = QPushButton("Audit Installed Flatpaks")
         self.fpk_installed_btn.clicked.connect(lambda: self.run_flatpak_check(include_installed=True))
         bar.addWidget(self.fpk_installed_btn)
+
+        self.fpk_update_selected_btn = QPushButton("Approve && Update…")
+        self.fpk_update_selected_btn.setObjectName("PrimaryButton")
+        self.fpk_update_selected_btn.setEnabled(False)
+        self.fpk_update_selected_btn.clicked.connect(self._update_selected_flatpak)
+        bar.addWidget(self.fpk_update_selected_btn)
 
         bar.addStretch(1)
         fpk_default = (
@@ -1364,13 +1453,16 @@ class MainWindow(QMainWindow):
     def _on_flatpak_selection_changed(self) -> None:
         rows = self.flatpak_table.selectionModel().selectedRows()
         if not rows:
+            self.fpk_update_selected_btn.setEnabled(False)
             self.flatpak_perm_view.clear()
             return
         item = self.flatpak_table.item(rows[0].row(), 0)
         audit = item.data(Qt.ItemDataRole.UserRole) if item else None
         if not isinstance(audit, FlatpakAppAudit):
+            self.fpk_update_selected_btn.setEnabled(False)
             self.flatpak_perm_view.clear()
             return
+        self.fpk_update_selected_btn.setEnabled(audit.is_update)
 
         lines: list[str] = [
             f"--- {audit.app_id} ({audit.origin}/{audit.installation}, branch {audit.branch})",
@@ -1404,6 +1496,7 @@ class MainWindow(QMainWindow):
         self._start_worker(worker, self._on_apt_check_finished)
 
     def _on_apt_check_finished(self, packages: list[UpgradablePackage]) -> None:
+        self._held_apt_packages = list_held_apt_packages()
         self._apt_packages = sorted(
             packages,
             key=lambda p: (
@@ -1414,14 +1507,17 @@ class MainWindow(QMainWindow):
         self.apt_table.setRowCount(len(self._apt_packages))
         official_cnt = sum(1 for p in self._apt_packages if p.provenance.classification == RepoClass.OFFICIAL.value)
         other_cnt = len(self._apt_packages) - official_cnt
+        held_cnt = sum(1 for p in self._apt_packages if p.name in self._held_apt_packages)
+        held_part = f", {held_cnt} held" if held_cnt else ""
         self.apt_summary_label.setText(
-            f"{len(self._apt_packages)} upgradable ({official_cnt} official, {other_cnt} third-party/other)"
+            f"{len(self._apt_packages)} upgradable ({official_cnt} official, {other_cnt} third-party/other{held_part})"
         )
 
         for idx, pkg in enumerate(self._apt_packages):
             prov_item = QTableWidgetItem(pkg.provenance.classification)
             prov_item.setData(Qt.ItemDataRole.UserRole, pkg)
-            name_item = QTableWidgetItem(pkg.name)
+            is_held = pkg.name in self._held_apt_packages
+            name_item = QTableWidgetItem(f"{pkg.name} [HELD]" if is_held else pkg.name)
             ver_item = QTableWidgetItem(f"{pkg.current_version} → {pkg.candidate_version}")
             origin_item = QTableWidgetItem(pkg.provenance.origin or pkg.provenance.repo_uri or "—")
 
@@ -1458,13 +1554,22 @@ class MainWindow(QMainWindow):
         rows = self.apt_table.selectionModel().selectedRows()
         if not rows:
             self.apt_inspect_btn.setEnabled(False)
+            self.apt_upgrade_btn.setEnabled(False)
+            self.apt_hold_btn.setEnabled(False)
             return
         item = self.apt_table.item(rows[0].row(), 0)
         pkg = item.data(Qt.ItemDataRole.UserRole) if item else None
-        can_inspect = isinstance(pkg, UpgradablePackage) and (
-            pkg.audit_report is not None or bool(pkg.cached_deb_path)
-        )
+        if not isinstance(pkg, UpgradablePackage):
+            self.apt_inspect_btn.setEnabled(False)
+            self.apt_upgrade_btn.setEnabled(False)
+            self.apt_hold_btn.setEnabled(False)
+            return
+        can_inspect = pkg.audit_report is not None or bool(pkg.cached_deb_path)
         self.apt_inspect_btn.setEnabled(can_inspect)
+        self.apt_upgrade_btn.setEnabled(True)
+        self.apt_hold_btn.setEnabled(True)
+        is_held = pkg.name in self._held_apt_packages
+        self.apt_hold_btn.setText("Unhold Package…" if is_held else "Hold Package…")
 
     def _inspect_selected_apt_row(self) -> None:
         rows = self.apt_table.selectionModel().selectedRows()
@@ -1580,3 +1685,308 @@ class MainWindow(QMainWindow):
         if cb is not None:
             cb.setText(self.watcher_cmds.toPlainText())
         self.status_label.setText("Copied systemd --user commands to clipboard.")
+
+    # ------------------------------------------------------------------
+    # Explicit User-Confirmed Actions (Approve & Install, Hold, Reject)
+    # ------------------------------------------------------------------
+    def _confirm_privileged_action(
+        self,
+        *,
+        title: str,
+        summary: str,
+        command: list[str],
+        risk_level: str = "LOW",
+        findings: list[Finding] | None = None,
+    ) -> bool:
+        import shlex
+
+        high_risk = risk_level.upper() in (Severity.HIGH.value, Severity.CRITICAL.value)
+        lines = [summary, "", f"Command:\n  {shlex.join(command)}"]
+        if high_risk and findings:
+            lines.append("")
+            lines.append(f"WARNING — DoorScan rated this {risk_level.upper()}:")
+            for f in findings[:5]:
+                lines.append(f"  • [{f.severity}] {f.rule_id}: {f.title}")
+            lines.append("")
+            lines.append("Are you sure you want to proceed?")
+
+        box = QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setIcon(QMessageBox.Icon.Warning if high_risk else QMessageBox.Icon.Question)
+        box.setText(f"{title} ({risk_level.upper()} risk)" if high_risk else title)
+        box.setInformativeText("\n".join(lines))
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        return box.exec() == QMessageBox.StandardButton.Yes
+
+    def _run_action_with_log(
+        self,
+        title: str,
+        command: list[str],
+        *,
+        on_success: Any | None = None,
+    ) -> None:
+        dialog = ActionLogDialog(title, command, self)
+        self._active_log_dialogs.append(dialog)
+        dialog.show()
+
+        worker = CommandRunnerWorker(title, command)
+        worker.signals.output_line.connect(dialog.append_line)
+
+        def _done(result: ActionResult) -> None:
+            dialog.mark_finished(result.ok, result.message)
+            if result.ok and on_success is not None:
+                on_success(result)
+            self.status_label.setText(result.message)
+
+        def _err(err_msg: str) -> None:
+            dialog.mark_finished(False, err_msg)
+
+        dialog.finished.connect(lambda _code: self._active_log_dialogs.remove(dialog) if dialog in self._active_log_dialogs else None)
+        self._start_worker(worker, _done, on_error=_err)
+
+    def _approve_install_current_report(self) -> None:
+        if self.current_report is None:
+            return
+        r = self.current_report
+        m = r.metadata
+        if m.archive_format != "deb" or not m.archive_path or not Path(m.archive_path).is_file():
+            QMessageBox.information(self, "Approve & Install", "Only local .deb packages on disk can be installed via pkexec.")
+            return
+        try:
+            cmd = build_install_deb_command(m.archive_path)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Invalid Package", str(exc))
+            return
+
+        if not self._confirm_privileged_action(
+            title=f"Install {m.name} {m.version}",
+            summary=f"Install local .deb package '{m.name} {m.version}' using pkexec.",
+            command=cmd,
+            risk_level=r.risk_level,
+            findings=r.findings,
+        ):
+            return
+
+        def _mark_approved(_res: ActionResult) -> None:
+            if m.sha256:
+                self.store.set_decision(m.sha256, "approved")
+                self.decision_badge.set_decision("approved")
+            self.refresh_history()
+            self.refresh_downloads()
+
+        self._run_action_with_log(f"Install {m.name} {m.version}", cmd, on_success=_mark_approved)
+
+    def reject_and_quarantine(
+        self,
+        *,
+        sha256: str = "",
+        archive_path: str | Path | None = None,
+        move_to_quarantine: bool = False,
+        quarantine_root: Path | None = None,
+    ) -> Path | None:
+        """Record 'rejected' in history.db and optionally move the file into quarantine."""
+        moved_to: Path | None = None
+        if move_to_quarantine and archive_path:
+            p = Path(archive_path)
+            if p.is_file():
+                moved_to = quarantine_archive(p, dest_dir=quarantine_root)
+        if sha256:
+            self.store.set_decision(sha256, "rejected")
+            if self.current_report and self.current_report.metadata.sha256 == sha256:
+                self.decision_badge.set_decision("rejected")
+                if moved_to is not None:
+                    self.approve_install_btn.setEnabled(False)
+        self.refresh_history()
+        return moved_to
+
+    def _reject_current_report(self) -> None:
+        if self.current_report is None:
+            return
+        m = self.current_report.metadata
+        file_exists = bool(m.archive_path) and Path(m.archive_path).is_file()
+        # Only offer quarantine move if archive is under user's home (not /var/cache/apt/archives)
+        can_quarantine = False
+        if file_exists:
+            try:
+                Path(m.archive_path).resolve().relative_to(Path.home().resolve())
+                can_quarantine = True
+            except ValueError:
+                can_quarantine = False
+
+        box = QMessageBox(self)
+        box.setWindowTitle("Reject / Quarantine Package")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText(f"Reject {m.name} {m.version}?")
+        if can_quarantine:
+            box.setInformativeText(
+                f"This marks the audit as REJECTED in history.db and can move the file to:\n"
+                f"  {quarantine_dir()}"
+            )
+            btn_move = box.addButton("Reject && Move to Quarantine", QMessageBox.ButtonRole.AcceptRole)
+            btn_mark = box.addButton("Mark Rejected Only", QMessageBox.ButtonRole.ActionRole)
+            box.addButton(QMessageBox.StandardButton.Cancel)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked == btn_move:
+                moved = self.reject_and_quarantine(
+                    sha256=m.sha256,
+                    archive_path=m.archive_path,
+                    move_to_quarantine=True,
+                )
+                self.status_label.setText(f"Rejected and moved to {moved}")
+                self.refresh_downloads()
+            elif clicked == btn_mark:
+                self.reject_and_quarantine(sha256=m.sha256, move_to_quarantine=False)
+                self.status_label.setText(f"Marked {m.name} {m.version} as REJECTED.")
+        else:
+            box.setInformativeText("Mark this audit snapshot as REJECTED in history.db?")
+            box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            box.setDefaultButton(QMessageBox.StandardButton.No)
+            if box.exec() == QMessageBox.StandardButton.Yes:
+                self.reject_and_quarantine(sha256=m.sha256, move_to_quarantine=False)
+                self.status_label.setText(f"Marked {m.name} {m.version} as REJECTED.")
+
+    def _install_selected_download(self) -> None:
+        dl = self._selected_download_item()
+        if dl is None or dl.archive_format != "deb":
+            return
+        if dl.status != "audited" or dl.history_id is None:
+            QMessageBox.information(
+                self,
+                "Audit First",
+                "Audit this downloaded .deb first before approving installation. Launching read-only audit now.",
+            )
+            self.inspect_file(dl.path)
+            return
+        report = self.store.get_by_id(dl.history_id)
+        if report is None:
+            self.inspect_file(dl.path)
+            return
+        self.display_report(report)
+        self.sidebar.setCurrentRow(self.PAGE_OVERVIEW)
+        self._approve_install_current_report()
+
+    def _reject_selected_download(self) -> None:
+        dl = self._selected_download_item()
+        if dl is None:
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("Reject & Quarantine Download")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText(f"Move '{dl.filename}' to quarantine?")
+        box.setInformativeText(f"Destination: {quarantine_dir()}\n(Reversible — file is moved, not deleted.)")
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        if box.exec() != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            moved = self.reject_and_quarantine(
+                sha256=dl.sha256,
+                archive_path=dl.path,
+                move_to_quarantine=True,
+            )
+            self.status_label.setText(f"Quarantined {dl.filename} → {moved}")
+            self.refresh_downloads()
+        except OSError as exc:
+            QMessageBox.critical(self, "Quarantine Failed", str(exc))
+
+    def _selected_apt_pkg(self) -> UpgradablePackage | None:
+        rows = self.apt_table.selectionModel().selectedRows()
+        if not rows:
+            return None
+        item = self.apt_table.item(rows[0].row(), 0)
+        pkg = item.data(Qt.ItemDataRole.UserRole) if item else None
+        return pkg if isinstance(pkg, UpgradablePackage) else None
+
+    def _upgrade_selected_apt_row(self) -> None:
+        pkg = self._selected_apt_pkg()
+        if pkg is None:
+            return
+        try:
+            cmd = build_upgrade_apt_command(pkg.name)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Invalid Package Name", str(exc))
+            return
+
+        risk = pkg.audit_report.risk_level if pkg.audit_report else "MEDIUM"
+        findings = pkg.audit_report.findings if pkg.audit_report else []
+        if not self._confirm_privileged_action(
+            title=f"Upgrade {pkg.name}",
+            summary=f"Upgrade APT package '{pkg.name}' ({pkg.current_version} → {pkg.candidate_version}) via pkexec.",
+            command=cmd,
+            risk_level=risk,
+            findings=findings,
+        ):
+            return
+
+        def _after_upgrade(_res: ActionResult) -> None:
+            if pkg.audit_report and pkg.audit_report.metadata.sha256:
+                self.store.set_decision(pkg.audit_report.metadata.sha256, "approved")
+            self.run_apt_check(download=False)
+
+        self._run_action_with_log(f"Upgrade {pkg.name}", cmd, on_success=_after_upgrade)
+
+    def _toggle_hold_selected_apt_row(self) -> None:
+        pkg = self._selected_apt_pkg()
+        if pkg is None:
+            return
+        currently_held = pkg.name in self._held_apt_packages
+        hold = not currently_held
+        verb = "Hold" if hold else "Unhold"
+        try:
+            cmd = build_hold_command(pkg.name, hold=hold)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Invalid Package Name", str(exc))
+            return
+
+        if not self._confirm_privileged_action(
+            title=f"{verb} {pkg.name}",
+            summary=f"{verb} APT package '{pkg.name}' via pkexec apt-mark.",
+            command=cmd,
+            risk_level="LOW",
+        ):
+            return
+
+        def _after_hold(_res: ActionResult) -> None:
+            if pkg.audit_report and pkg.audit_report.metadata.sha256:
+                self.store.set_decision(pkg.audit_report.metadata.sha256, "held" if hold else "")
+            self.run_apt_check(download=False)
+
+        self._run_action_with_log(f"{verb} {pkg.name}", cmd, on_success=_after_hold)
+
+    def _update_selected_flatpak(self) -> None:
+        rows = self.flatpak_table.selectionModel().selectedRows()
+        if not rows:
+            return
+        item = self.flatpak_table.item(rows[0].row(), 0)
+        audit = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if not isinstance(audit, FlatpakAppAudit) or not audit.is_update:
+            return
+        try:
+            cmd = build_flatpak_update_command(
+                audit.app_id,
+                branch=audit.branch,
+                installation=audit.installation,
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Invalid Flatpak Ref", str(exc))
+            return
+
+        if not self._confirm_privileged_action(
+            title=f"Update Flatpak {audit.app_id}",
+            summary=(
+                f"Update Flatpak '{audit.app_id}' ({audit.installed_version or '?'} → "
+                f"{audit.candidate_version or '?'}) from {audit.origin}."
+            ),
+            command=cmd,
+            risk_level=audit.risk_level,
+            findings=audit.findings,
+        ):
+            return
+
+        self._run_action_with_log(
+            f"Update {audit.app_id}",
+            cmd,
+            on_success=lambda _res: self.run_flatpak_check(include_installed=False),
+        )

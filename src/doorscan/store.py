@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,8 @@ from typing import Any
 import zlib
 
 from doorscan.models import AuditReport
+
+VALID_DECISIONS: frozenset[str] = frozenset({"", "approved", "rejected", "held"})
 
 
 def _encode_report_payload(report: AuditReport) -> bytes:
@@ -61,10 +64,18 @@ class HistoryStore:
                     risk_level TEXT NOT NULL,
                     score INTEGER NOT NULL,
                     provenance_class TEXT NOT NULL,
-                    report_json TEXT NOT NULL
+                    report_json TEXT NOT NULL,
+                    decision TEXT NOT NULL DEFAULT '',
+                    decision_at TEXT NOT NULL DEFAULT ''
                 )
                 """
             )
+            # In-place migration for existing history.db files created prior to decision tracking
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(audits)").fetchall()}
+            if "decision" not in cols:
+                conn.execute("ALTER TABLE audits ADD COLUMN decision TEXT NOT NULL DEFAULT ''")
+            if "decision_at" not in cols:
+                conn.execute("ALTER TABLE audits ADD COLUMN decision_at TEXT NOT NULL DEFAULT ''")
             conn.execute(
                 """
                 CREATE INDEX IF NOT EXISTS idx_audits_pkg_time
@@ -162,6 +173,28 @@ class HistoryStore:
             conn.commit()
             return cur.rowcount > 0
 
+    def set_decision(self, sha256: str, decision: str) -> bool:
+        """Record a user audit decision ('approved', 'rejected', 'held', or '') for sha256."""
+        norm = decision.strip().lower()
+        if norm not in VALID_DECISIONS:
+            raise ValueError(f"Invalid decision: {decision!r}")
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds") if norm else ""
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE audits SET decision = ?, decision_at = ? WHERE sha256 = ?",
+                (norm, now, sha256),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+
+    def get_decision(self, sha256: str) -> str:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT decision FROM audits WHERE sha256 = ?",
+                (sha256,),
+            ).fetchone()
+        return str(row["decision"]) if row else ""
+
     def get_previous_before_id(self, package_name: str, entry_id: int) -> AuditReport | None:
         """Return the most recent earlier snapshot for package_name prior to entry_id."""
         with self._connect() as conn:
@@ -187,7 +220,8 @@ class HistoryStore:
                 rows = conn.execute(
                     """
                     SELECT id, package_name, version, archive_format, archive_path,
-                           sha256, inspected_at, risk_level, score, provenance_class
+                           sha256, inspected_at, risk_level, score, provenance_class,
+                           decision, decision_at
                     FROM audits
                     WHERE package_name = ?
                     ORDER BY id DESC LIMIT ?
@@ -198,7 +232,8 @@ class HistoryStore:
                 rows = conn.execute(
                     """
                     SELECT id, package_name, version, archive_format, archive_path,
-                           sha256, inspected_at, risk_level, score, provenance_class
+                           sha256, inspected_at, risk_level, score, provenance_class,
+                           decision, decision_at
                     FROM audits
                     ORDER BY id DESC LIMIT ?
                     """,
