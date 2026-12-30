@@ -7,8 +7,8 @@ from pathlib import Path
 import subprocess
 from typing import Any
 
-from PyQt6.QtCore import QPoint, Qt, QThreadPool
-from PyQt6.QtGui import QColor, QIcon
+from PyQt6.QtCore import QPoint, Qt, QThreadPool, QTimer
+from PyQt6.QtGui import QCloseEvent, QColor, QIcon
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -52,6 +52,12 @@ from doorscan.binary import HIGH_ENTROPY_MIN_SIZE, HIGH_ENTROPY_THRESHOLD
 from doorscan.diff import diff_reports
 from doorscan.downloads import DownloadItem
 from doorscan.flatpak import FlatpakAppAudit, is_flatpak_available
+from doorscan.inbox import (
+    InboxFlaggedItem,
+    InboxQueueItem,
+    InboxRecentItem,
+    InboxSnapshot,
+)
 from doorscan.models import AuditReport, Finding, RepoClass, Severity
 from doorscan.report import format_bytes, format_report_json
 from doorscan.risk import evaluate_risk
@@ -72,6 +78,7 @@ from doorscan.ui.workers import (
     DiffWorker,
     DownloadsScanWorker,
     FlatpakCheckWorker,
+    InboxRefreshWorker,
     InspectWorker,
 )
 from doorscan.watcher import default_watch_dirs
@@ -113,6 +120,7 @@ class MainWindow(QMainWindow):
         self,
         db_path: str | Path | None = None,
         download_dirs: list[Path] | None = None,
+        auto_refresh_inbox: bool = True,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -130,9 +138,11 @@ class MainWindow(QMainWindow):
         self.store = HistoryStore(self.db_path)
         self.thread_pool = QThreadPool.globalInstance()
         self._active_workers: set[Any] = set()
+        self._is_closing = False
 
         self.current_report: AuditReport | None = None
         self.current_diff_pair: tuple[AuditReport, AuditReport] | None = None
+        self.current_inbox: InboxSnapshot | None = None
         self._history_rows: list[dict[str, Any]] = []
         self._download_items: list[DownloadItem] = []
         self._apt_packages: list[UpgradablePackage] = []
@@ -143,6 +153,12 @@ class MainWindow(QMainWindow):
         self._build_shell()
         self.refresh_history()
         self.refresh_watcher_status()
+        if auto_refresh_inbox:
+            QTimer.singleShot(0, self.refresh_inbox)
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
+        self._is_closing = True
+        super().closeEvent(event)
 
     # ------------------------------------------------------------------
     # Shell Layout
@@ -159,7 +175,7 @@ class MainWindow(QMainWindow):
         self.sidebar.setFixedWidth(215)
         self.sidebar.addItems(
             [
-                "Overview / Inspect",
+                "Inbox / Triage",
                 "Downloads",
                 "Pending Updates",
                 "Compare / Diff",
@@ -169,6 +185,7 @@ class MainWindow(QMainWindow):
         )
         self.sidebar.setCurrentRow(self.PAGE_OVERVIEW)
         self.sidebar.currentRowChanged.connect(self._on_nav_changed)
+        self.sidebar.itemClicked.connect(self._on_sidebar_clicked)
         root_layout.addWidget(self.sidebar)
 
         # Stacked content area
@@ -194,6 +211,11 @@ class MainWindow(QMainWindow):
         sb.addWidget(self.status_label, 1)
         sb.addPermanentWidget(self.progress_bar)
 
+    def _on_sidebar_clicked(self, _item: Any) -> None:
+        # Clicking "Inbox / Triage" while viewing an audit report returns to the Inbox dashboard.
+        if self.sidebar.currentRow() == self.PAGE_OVERVIEW:
+            self.show_inbox_dashboard()
+
     def _on_nav_changed(self, idx: int) -> None:
         if 0 <= idx < self.stack.count():
             self.stack.setCurrentIndex(idx)
@@ -207,6 +229,8 @@ class MainWindow(QMainWindow):
                 self.refresh_watcher_status()
 
     def _set_busy(self, busy: bool, message: str = "") -> None:
+        if self._is_closing:
+            return
         self.progress_bar.setVisible(busy)
         if message:
             self.status_label.setText(message)
@@ -218,11 +242,15 @@ class MainWindow(QMainWindow):
 
         def _cleanup_finished(result: Any) -> None:
             self._active_workers.discard(worker)
+            if self._is_closing:
+                return
             self._set_busy(bool(self._active_workers))
             on_finished(result)
 
         def _cleanup_error(err: str) -> None:
             self._active_workers.discard(worker)
+            if self._is_closing:
+                return
             self._set_busy(bool(self._active_workers), f"Error: {err}")
             if on_error is not None:
                 on_error(err)
@@ -237,18 +265,197 @@ class MainWindow(QMainWindow):
         self.thread_pool.start(worker)
 
     # ------------------------------------------------------------------
-    # Page 0: Overview / Inspect
+    # Page 0: Inbox / Triage Dashboard + Package Audit Report Drill-Down
     # ------------------------------------------------------------------
     def _build_overview_page(self) -> QWidget:
+        wrapper = QWidget()
+        w_layout = QVBoxLayout(wrapper)
+        w_layout.setContentsMargins(0, 0, 0, 0)
+        w_layout.setSpacing(0)
+
+        self.overview_stack = QStackedWidget()
+        self.overview_stack.addWidget(self._build_inbox_dashboard())
+        self.overview_stack.addWidget(self._build_report_inspector_view())
+        self.overview_stack.setCurrentIndex(0)
+        w_layout.addWidget(self.overview_stack, 1)
+        return wrapper
+
+    def _build_inbox_dashboard(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(12)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
 
+        # 1. Top status strip
+        strip = QFrame()
+        strip.setObjectName("StatusStrip")
+        s_layout = QHBoxLayout(strip)
+        s_layout.setContentsMargins(12, 8, 12, 8)
+        s_layout.setSpacing(10)
+
+        self.inbox_watcher_badge = SeverityBadge("INFO", None)
+        self.inbox_watcher_badge.setText("WATCHER: CHECKING…")
+        s_layout.addWidget(self.inbox_watcher_badge)
+
+        self.inbox_updates_pill = QPushButton("0 pending updates")
+        self.inbox_updates_pill.setObjectName("StatusPill")
+        self.inbox_updates_pill.clicked.connect(lambda: self.sidebar.setCurrentRow(self.PAGE_UPDATES))
+        s_layout.addWidget(self.inbox_updates_pill)
+
+        self.inbox_unscanned_pill = QPushButton("0 unscanned in Downloads")
+        self.inbox_unscanned_pill.setObjectName("StatusPill")
+        self.inbox_unscanned_pill.clicked.connect(lambda: self.sidebar.setCurrentRow(self.PAGE_DOWNLOADS))
+        s_layout.addWidget(self.inbox_unscanned_pill)
+
+        self.inbox_flagged_pill = SeverityBadge("LOW", None)
+        self.inbox_flagged_pill.setText("0 flagged")
+        s_layout.addWidget(self.inbox_flagged_pill)
+
+        s_layout.addStretch(1)
+        self.inbox_refresh_btn = QPushButton("Refresh Inbox")
+        self.inbox_refresh_btn.clicked.connect(self.refresh_inbox)
+        s_layout.addWidget(self.inbox_refresh_btn)
+        layout.addWidget(strip)
+
+        # 2. Compact horizontal manual scan bar
         self.drop_zone = DropZone()
         self.drop_zone.file_dropped.connect(self.inspect_file)
         self.drop_zone.open_requested.connect(self._pick_file_to_inspect)
         layout.addWidget(self.drop_zone)
+
+        # 3. Flagged items pinned first (HIGH / CRITICAL)
+        self.inbox_flagged_card = QFrame()
+        self.inbox_flagged_card.setObjectName("FlaggedCard")
+        fl_layout = QVBoxLayout(self.inbox_flagged_card)
+        fl_layout.setContentsMargins(12, 10, 12, 10)
+        fl_layout.setSpacing(6)
+
+        fl_hdr_row = QHBoxLayout()
+        self.inbox_flagged_header = QLabel("Flagged — Requires Attention (HIGH / CRITICAL)")
+        self.inbox_flagged_header.setStyleSheet("font-weight: 700; font-size: 13px; color: #981b2d;")
+        fl_hdr_row.addWidget(self.inbox_flagged_header)
+        fl_hdr_row.addStretch(1)
+        self.inbox_flagged_clear_label = QLabel("No HIGH or CRITICAL items flagged.")
+        self.inbox_flagged_clear_label.setObjectName("MutedLabel")
+        fl_hdr_row.addWidget(self.inbox_flagged_clear_label)
+        fl_layout.addLayout(fl_hdr_row)
+
+        self.inbox_flagged_table = QTableWidget(0, 5)
+        self.inbox_flagged_table.setHorizontalHeaderLabels(
+            ["Risk", "Package", "Source", "Why It's Flagged", "Actions"]
+        )
+        self.inbox_flagged_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.inbox_flagged_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.inbox_flagged_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.inbox_flagged_table.setAlternatingRowColors(True)
+        self.inbox_flagged_table.verticalHeader().setVisible(False)
+        self.inbox_flagged_table.setMaximumHeight(165)
+        self.inbox_flagged_table.cellDoubleClicked.connect(self._open_flagged_row)
+        ffh = self.inbox_flagged_table.horizontalHeader()
+        for col in (0, 2, 4):
+            ffh.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        ffh.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        ffh.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.inbox_flagged_table.setVisible(False)
+        fl_layout.addWidget(self.inbox_flagged_table)
+        layout.addWidget(self.inbox_flagged_card)
+
+        # 4 & 5. Waiting Queue + Recent Activity splitter
+        splitter = QSplitter(Qt.Orientation.Vertical)
+
+        # 4. Waiting queue (Pending APT upgrades + Downloads)
+        queue_card = QFrame()
+        queue_card.setObjectName("SectionCard")
+        q_layout = QVBoxLayout(queue_card)
+        q_layout.setContentsMargins(12, 10, 12, 10)
+        q_layout.setSpacing(6)
+
+        q_hdr = QHBoxLayout()
+        q_title = QLabel("Waiting Queue — Pending APT Upgrades & Downloads")
+        q_title.setStyleSheet("font-weight: 700; font-size: 13px;")
+        q_hdr.addWidget(q_title)
+        q_hdr.addStretch(1)
+        self.inbox_queue_count_label = QLabel("0 waiting")
+        self.inbox_queue_count_label.setObjectName("MutedLabel")
+        q_hdr.addWidget(self.inbox_queue_count_label)
+        q_layout.addLayout(q_hdr)
+
+        self.inbox_queue_table = QTableWidget(0, 6)
+        self.inbox_queue_table.setHorizontalHeaderLabels(
+            ["Source", "Package / File", "Version", "Status", "Summary", "Actions"]
+        )
+        self.inbox_queue_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.inbox_queue_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.inbox_queue_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.inbox_queue_table.setAlternatingRowColors(True)
+        self.inbox_queue_table.verticalHeader().setVisible(False)
+        self.inbox_queue_table.cellDoubleClicked.connect(self._inspect_queue_row)
+        qh = self.inbox_queue_table.horizontalHeader()
+        for col in (0, 3, 5):
+            qh.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        for col in (1, 2, 4):
+            qh.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
+        q_layout.addWidget(self.inbox_queue_table, 1)
+        splitter.addWidget(queue_card)
+
+        # 5. Recent Activity
+        recent_card = QFrame()
+        recent_card.setObjectName("SectionCard")
+        r_layout = QVBoxLayout(recent_card)
+        r_layout.setContentsMargins(12, 10, 12, 10)
+        r_layout.setSpacing(6)
+
+        r_hdr = QHBoxLayout()
+        r_title = QLabel("Recent Audits (history.db)")
+        r_title.setStyleSheet("font-weight: 700; font-size: 13px;")
+        r_hdr.addWidget(r_title)
+        r_hdr.addStretch(1)
+        view_all_btn = QPushButton("View All History →")
+        view_all_btn.clicked.connect(lambda: self.sidebar.setCurrentRow(self.PAGE_HISTORY))
+        r_hdr.addWidget(view_all_btn)
+        r_layout.addLayout(r_hdr)
+
+        self.inbox_recent_table = QTableWidget(0, 6)
+        self.inbox_recent_table.setHorizontalHeaderLabels(
+            ["Risk", "Score", "Package", "Version", "Summary", "Inspected At"]
+        )
+        self.inbox_recent_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.inbox_recent_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.inbox_recent_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.inbox_recent_table.setAlternatingRowColors(True)
+        self.inbox_recent_table.verticalHeader().setVisible(False)
+        self.inbox_recent_table.cellDoubleClicked.connect(self._open_recent_row)
+        rh = self.inbox_recent_table.horizontalHeader()
+        for col in (0, 1):
+            rh.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        for col in (2, 3, 4, 5):
+            rh.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
+        r_layout.addWidget(self.inbox_recent_table, 1)
+        splitter.addWidget(recent_card)
+
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        layout.addWidget(splitter, 1)
+        return page
+
+    def _build_report_inspector_view(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+
+        nav_row = QHBoxLayout()
+        self.back_to_inbox_btn = QPushButton("← Back to Inbox")
+        self.back_to_inbox_btn.clicked.connect(self.show_inbox_dashboard)
+        nav_row.addWidget(self.back_to_inbox_btn)
+        nav_lbl = QLabel("Package Audit Report (Read-Only Inspection)")
+        nav_lbl.setObjectName("MutedLabel")
+        nav_row.addWidget(nav_lbl)
+        nav_row.addStretch(1)
+        open_other_btn = QPushButton("Open Another Package…")
+        open_other_btn.clicked.connect(self._pick_file_to_inspect)
+        nav_row.addWidget(open_other_btn)
+        layout.addLayout(nav_row)
 
         # Metadata header card
         self.meta_card = QFrame()
@@ -365,6 +572,246 @@ class MainWindow(QMainWindow):
         )
         self._start_worker(worker, self._on_inspect_finished)
 
+    def show_inbox_dashboard(self) -> None:
+        """Return Page 0 to the Inbox / Triage Dashboard."""
+        self.overview_stack.setCurrentIndex(0)
+
+    def refresh_inbox(self, *, query_apt: bool = True, query_watcher: bool = True) -> None:
+        """Refresh the Inbox / Triage Dashboard asynchronously off the UI thread."""
+        worker = InboxRefreshWorker(
+            db_path=self.db_path,
+            download_dirs=self.download_dirs,
+            query_apt=query_apt,
+            query_watcher=query_watcher,
+        )
+        self._start_worker(worker, self.display_inbox_snapshot)
+
+    def _make_row_actions_widget(
+        self,
+        *,
+        on_inspect: Any,
+        on_diff: Any | None = None,
+        diff_enabled: bool = False,
+        inspect_label: str = "Inspect",
+    ) -> QWidget:
+        box = QWidget()
+        lay = QHBoxLayout(box)
+        lay.setContentsMargins(4, 2, 4, 2)
+        lay.setSpacing(6)
+        ins_btn = QPushButton(inspect_label)
+        ins_btn.setObjectName("PrimaryButton")
+        ins_btn.setStyleSheet("padding: 2px 10px; font-size: 11px;")
+        ins_btn.clicked.connect(on_inspect)
+        lay.addWidget(ins_btn)
+
+        if on_diff is not None:
+            diff_btn = QPushButton("Diff")
+            diff_btn.setEnabled(diff_enabled)
+            diff_btn.setStyleSheet("padding: 2px 8px; font-size: 11px;")
+            diff_btn.clicked.connect(on_diff)
+            lay.addWidget(diff_btn)
+        return box
+
+    def display_inbox_snapshot(self, snapshot: InboxSnapshot) -> None:
+        """Populate all sections of the Inbox / Triage Dashboard (UI-thread safe)."""
+        self.current_inbox = snapshot
+
+        # 1. Top status strip
+        st = snapshot.watcher_state.lower()
+        if st == "active":
+            self.inbox_watcher_badge.set_risk("LOW", None)
+            self.inbox_watcher_badge.setText("WATCHER: ACTIVE")
+        elif st in ("inactive", "dead"):
+            self.inbox_watcher_badge.set_risk("MEDIUM", None)
+            self.inbox_watcher_badge.setText("WATCHER: INACTIVE")
+        else:
+            self.inbox_watcher_badge.set_risk("INFO", None)
+            self.inbox_watcher_badge.setText(f"WATCHER: {st.upper()}")
+
+        u_cnt = snapshot.pending_apt_count
+        self.inbox_updates_pill.setText(
+            f"{u_cnt} pending APT update{'s' if u_cnt != 1 else ''}"
+        )
+        d_cnt = snapshot.unscanned_downloads_count
+        self.inbox_unscanned_pill.setText(
+            f"{d_cnt} unscanned in Downloads"
+        )
+
+        f_cnt = len(snapshot.flagged_items)
+        if f_cnt > 0:
+            top_sev = snapshot.flagged_items[0].risk_level
+            self.inbox_flagged_pill.set_risk(top_sev, None)
+            self.inbox_flagged_pill.setText(f"{f_cnt} FLAGGED")
+        else:
+            self.inbox_flagged_pill.set_risk("LOW", None)
+            self.inbox_flagged_pill.setText("0 FLAGGED")
+
+        # 2. Flagged items pinned first
+        self.inbox_flagged_table.setRowCount(f_cnt)
+        self.inbox_flagged_table.setVisible(f_cnt > 0)
+        self.inbox_flagged_clear_label.setVisible(f_cnt == 0)
+        if f_cnt > 0:
+            self.inbox_flagged_header.setText(f"Flagged — Requires Attention ({f_cnt} HIGH / CRITICAL)")
+            self.inbox_flagged_header.setStyleSheet("font-weight: 700; font-size: 13px; color: #981b2d;")
+        else:
+            self.inbox_flagged_header.setText("Flagged Items")
+            self.inbox_flagged_header.setStyleSheet("font-weight: 700; font-size: 13px; color: #135e36;")
+
+        for idx, fl in enumerate(snapshot.flagged_items):
+            risk_item = QTableWidgetItem(f"{fl.risk_level} · {fl.score}")
+            risk_item.setData(Qt.ItemDataRole.UserRole, fl)
+            risk_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            bg, fg, _ = severity_colors(fl.risk_level)
+            risk_item.setBackground(QColor(bg))
+            risk_item.setForeground(QColor(fg))
+
+            pkg_item = QTableWidgetItem(f"{fl.package_name} {fl.version}".strip())
+            src_item = QTableWidgetItem(fl.source)
+            reason_item = QTableWidgetItem(fl.reason)
+            reason_item.setToolTip(fl.reason)
+
+            self.inbox_flagged_table.setItem(idx, 0, risk_item)
+            self.inbox_flagged_table.setItem(idx, 1, pkg_item)
+            self.inbox_flagged_table.setItem(idx, 2, src_item)
+            self.inbox_flagged_table.setItem(idx, 3, reason_item)
+            self.inbox_flagged_table.setCellWidget(
+                idx,
+                4,
+                self._make_row_actions_widget(
+                    on_inspect=lambda _chk=False, item=fl: self._inspect_flagged_item(item),
+                    on_diff=lambda _chk=False, item=fl: self._diff_flagged_item(item),
+                    diff_enabled=fl.has_previous_version and fl.history_id is not None,
+                ),
+            )
+            self.inbox_flagged_table.setRowHeight(idx, 32)
+
+        # 3. Unified waiting queue
+        q_cnt = len(snapshot.queue_items)
+        self.inbox_queue_count_label.setText(f"{q_cnt} item{'s' if q_cnt != 1 else ''} waiting")
+        self.inbox_queue_table.setRowCount(q_cnt)
+        for idx, qi in enumerate(snapshot.queue_items):
+            src_item = QTableWidgetItem(qi.source_label)
+            src_item.setData(Qt.ItemDataRole.UserRole, qi)
+            name_item = QTableWidgetItem(qi.name)
+            name_item.setToolTip(qi.archive_path or qi.name)
+            ver_item = QTableWidgetItem(qi.version_label)
+
+            if qi.status == "audited" and qi.risk_level:
+                st_text = f"Audited · {qi.risk_level} ({qi.score})"
+                bg, fg, _ = severity_colors(qi.risk_level)
+            else:
+                st_text = "New / Unscanned"
+                bg, fg, _ = severity_colors("INFO")
+            st_item = QTableWidgetItem(st_text)
+            st_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            st_item.setBackground(QColor(bg))
+            st_item.setForeground(QColor(fg))
+
+            sum_item = QTableWidgetItem(qi.summary)
+            sum_item.setToolTip(qi.summary)
+
+            self.inbox_queue_table.setItem(idx, 0, src_item)
+            self.inbox_queue_table.setItem(idx, 1, name_item)
+            self.inbox_queue_table.setItem(idx, 2, ver_item)
+            self.inbox_queue_table.setItem(idx, 3, st_item)
+            self.inbox_queue_table.setItem(idx, 4, sum_item)
+            can_diff = qi.has_previous_version and (qi.history_id is not None or bool(qi.archive_path))
+            self.inbox_queue_table.setCellWidget(
+                idx,
+                5,
+                self._make_row_actions_widget(
+                    on_inspect=lambda _chk=False, item=qi: self._inspect_queue_item(item),
+                    on_diff=lambda _chk=False, item=qi: self._diff_queue_item(item),
+                    diff_enabled=can_diff,
+                    inspect_label="Inspect" if qi.status == "audited" else "Scan",
+                ),
+            )
+            self.inbox_queue_table.setRowHeight(idx, 32)
+
+        # 4. Recent activity
+        self.inbox_recent_table.setRowCount(len(snapshot.recent_items))
+        for idx, rec in enumerate(snapshot.recent_items):
+            risk_item = QTableWidgetItem(rec.risk_level)
+            risk_item.setData(Qt.ItemDataRole.UserRole, rec)
+            risk_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            bg, fg, _ = severity_colors(rec.risk_level)
+            risk_item.setBackground(QColor(bg))
+            risk_item.setForeground(QColor(fg))
+
+            score_item = QTableWidgetItem(str(rec.score))
+            score_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            pkg_item = QTableWidgetItem(rec.package_name)
+            ver_item = QTableWidgetItem(rec.version)
+            reason_item = QTableWidgetItem(rec.reason)
+            reason_item.setToolTip(rec.reason)
+            time_item = QTableWidgetItem(rec.inspected_at)
+
+            self.inbox_recent_table.setItem(idx, 0, risk_item)
+            self.inbox_recent_table.setItem(idx, 1, score_item)
+            self.inbox_recent_table.setItem(idx, 2, pkg_item)
+            self.inbox_recent_table.setItem(idx, 3, ver_item)
+            self.inbox_recent_table.setItem(idx, 4, reason_item)
+            self.inbox_recent_table.setItem(idx, 5, time_item)
+
+    def _open_flagged_row(self, row: int, _col: int = 0) -> None:
+        item = self.inbox_flagged_table.item(row, 0)
+        fl = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if isinstance(fl, InboxFlaggedItem):
+            self._inspect_flagged_item(fl)
+
+    def _inspect_flagged_item(self, fl: InboxFlaggedItem) -> None:
+        if fl.history_id is not None:
+            rep = self.store.get_by_id(fl.history_id)
+            if rep is not None:
+                self.display_report(rep)
+                self.sidebar.setCurrentRow(self.PAGE_OVERVIEW)
+                return
+        if fl.archive_path and Path(fl.archive_path).is_file():
+            self.inspect_file(fl.archive_path)
+
+    def _diff_flagged_item(self, fl: InboxFlaggedItem) -> None:
+        if fl.history_id is not None:
+            self.compare_history_entry_with_previous(fl.history_id, fl.package_name)
+
+    def _inspect_queue_row(self, row: int, _col: int = 0) -> None:
+        item = self.inbox_queue_table.item(row, 0)
+        qi = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if isinstance(qi, InboxQueueItem):
+            self._inspect_queue_item(qi)
+
+    def _inspect_queue_item(self, qi: InboxQueueItem) -> None:
+        if qi.status == "audited" and qi.history_id is not None:
+            rep = self.store.get_by_id(qi.history_id)
+            if rep is not None:
+                self.display_report(rep)
+                self.sidebar.setCurrentRow(self.PAGE_OVERVIEW)
+                return
+        if qi.archive_path and Path(qi.archive_path).is_file():
+            self.inspect_file(qi.archive_path)
+            return
+        if qi.kind == "apt":
+            self.sidebar.setCurrentRow(self.PAGE_UPDATES)
+            self.updates_tabs.setCurrentIndex(0)
+            self.status_label.setText(
+                f"'{qi.name}' is not in /var/cache/apt/archives yet — click 'Download & Audit Cached' to inspect."
+            )
+
+    def _diff_queue_item(self, qi: InboxQueueItem) -> None:
+        if qi.history_id is not None and qi.package_name:
+            self.compare_history_entry_with_previous(qi.history_id, qi.package_name)
+        elif qi.archive_path and Path(qi.archive_path).is_file():
+            self.inspect_file(qi.archive_path)
+
+    def _open_recent_row(self, row: int, _col: int = 0) -> None:
+        item = self.inbox_recent_table.item(row, 0)
+        rec = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if not isinstance(rec, InboxRecentItem):
+            return
+        rep = self.store.get_by_id(rec.history_id)
+        if rep is not None:
+            self.display_report(rep)
+            self.sidebar.setCurrentRow(self.PAGE_OVERVIEW)
+
     def _on_inspect_finished(self, report: AuditReport) -> None:
         self.display_report(report)
         self.refresh_history()
@@ -373,8 +820,9 @@ class MainWindow(QMainWindow):
         )
 
     def display_report(self, report: AuditReport) -> None:
-        """Populate the Overview page directly from an AuditReport (UI-thread safe)."""
+        """Populate the Package Audit Report view and switch Page 0 to it (UI-thread safe)."""
         self.current_report = report
+        self.overview_stack.setCurrentIndex(1)
         m = report.metadata
         p = report.provenance
 

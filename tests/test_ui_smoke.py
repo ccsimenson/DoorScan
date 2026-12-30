@@ -35,7 +35,11 @@ class TestDoorScanUISmoke(unittest.TestCase):
         self.db_path = self.tmp_dir / "history.db"
         self.dl_dir = self.tmp_dir / "Downloads"
         self.dl_dir.mkdir()
-        self.window = MainWindow(db_path=self.db_path, download_dirs=[self.dl_dir])
+        self.window = MainWindow(
+            db_path=self.db_path,
+            download_dirs=[self.dl_dir],
+            auto_refresh_inbox=False,
+        )
 
     def tearDown(self) -> None:
         self.window.close()
@@ -304,6 +308,62 @@ class TestDoorScanUISmoke(unittest.TestCase):
         self.assertEqual(self.window.decision_badge.text(), "REJECTED")
         self.assertEqual(self.window.history_table.columnCount(), 8)
         self.assertEqual(self.window.history_table.item(0, 3).text(), "REJECTED")
+
+    def test_inbox_triage_dashboard_renders_all_sections_and_drills_down(self) -> None:
+        from doorscan.inbox import build_inbox_snapshot
+
+        # Default landing view is the Inbox / Triage Dashboard (index 0)
+        self.assertEqual(self.window.overview_stack.currentIndex(), 0)
+        self.assertEqual(self.window.sidebar.item(0).text(), "Inbox / Triage")
+
+        store = HistoryStore(self.db_path)
+        deb_crit = build_deb(
+            self.dl_dir / "flagged_1.0.0_amd64.deb",
+            package="flaggedapp",
+            version="1.0.0",
+            files={"/opt/flagged/resources/app.asar": build_high_entropy_payload_asar(include_decrypt_js=True)},
+        )
+        rep = inspect_archive(deb_crit, query_apt=False)
+        store.save_report(rep)
+
+        build_deb(
+            self.dl_dir / "unscanned_2.0.0_amd64.deb",
+            package="unscannedapp",
+            version="2.0.0",
+            files={"/usr/share/unscanned/a.txt": b"hello"},
+        )
+
+        snap = build_inbox_snapshot(
+            store,
+            download_dirs=[self.dl_dir],
+            query_apt=False,
+            query_watcher=False,
+        )
+        snap.watcher_state = "active"
+        snap.pending_apt_count = 3
+        self.window.display_inbox_snapshot(snap)
+
+        # 1. Top status strip
+        self.assertEqual(self.window.inbox_watcher_badge.text(), "WATCHER: ACTIVE")
+        self.assertIn("3 pending APT updates", self.window.inbox_updates_pill.text())
+        self.assertIn("1 unscanned in Downloads", self.window.inbox_unscanned_pill.text())
+        self.assertIn("1 FLAGGED", self.window.inbox_flagged_pill.text())
+
+        # 2. Flagged items pinned first with plain-English reason
+        self.assertFalse(self.window.inbox_flagged_table.isHidden())
+        self.assertEqual(self.window.inbox_flagged_table.rowCount(), 1)
+        self.assertIn("assets/stage.bin", self.window.inbox_flagged_table.item(0, 3).text())
+
+        # 3. Unified waiting queue & 5. Recent audits populated
+        self.assertEqual(self.window.inbox_queue_table.rowCount(), 2)
+        self.assertEqual(self.window.inbox_recent_table.rowCount(), 1)
+
+        # Double-clicking recent row drills down into Package Audit Report, and Back returns to Inbox
+        self.window._open_recent_row(0, 0)
+        self.assertEqual(self.window.overview_stack.currentIndex(), 1)
+        self.assertIn("flaggedapp", self.window.pkg_title_label.text())
+        self.window.show_inbox_dashboard()
+        self.assertEqual(self.window.overview_stack.currentIndex(), 0)
 
 
 if __name__ == "__main__":

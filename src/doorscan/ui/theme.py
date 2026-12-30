@@ -5,18 +5,18 @@ from __future__ import annotations
 from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPalette
 from PyQt6.QtWidgets import QApplication, QWidget
 
-# --- Three-color Blue & White core palette ---
+# --- Three-color Blue & White core palette (calm Nordic/KDE blue & crisp white) ---
 COLOR_WHITE = "#ffffff"
-COLOR_ICE_BG = "#f4f8ff"       # Soft ice-blue window canvas & alternating rows
-COLOR_ICE_SURFACE = "#eaf2ff"  # Table headers, secondary buttons, subtle badges
-COLOR_ICE_BORDER = "#c6daf6"   # Crisp pale-blue dividers & card borders
-COLOR_NAVY = "#163567"         # Deep navy sidebar & primary headings
-COLOR_NAVY_DARK = "#10284e"    # Sidebar border & deep emphasis
-COLOR_NAVY_TEXT = "#13294b"    # High-contrast navy body text (replaces black)
-COLOR_ROYAL = "#2563eb"        # Primary royal-blue buttons & active selection
-COLOR_ROYAL_HOVER = "#1d4ed8"  # Primary button hover
-COLOR_ROYAL_PRESSED = "#1e40af"
-COLOR_MUTED_BLUE = "#536f99"   # Legible muted steel-blue labels & placeholders
+COLOR_ICE_BG = "#f6f9fd"       # Airy cool-mist backdrop & subtle alternate rows
+COLOR_ICE_SURFACE = "#edf3fa"  # Soft sky-mist headers & secondary pills
+COLOR_ICE_BORDER = "#d7e3f1"   # Hairline pale-blue borders
+COLOR_NAVY = "#1e3a5f"         # Calm slate-navy sidebar & headings
+COLOR_NAVY_DARK = "#172d4a"    # Subtle sidebar divider
+COLOR_NAVY_TEXT = "#1b2e4b"    # Deep slate-navy body text (zero harsh black)
+COLOR_ROYAL = "#2b6cb0"        # Calm cobalt-blue primary accent
+COLOR_ROYAL_HOVER = "#235a96"
+COLOR_ROYAL_PRESSED = "#1c4a7d"
+COLOR_MUTED_BLUE = "#5c7699"   # Legible steel-blue secondary text & placeholders
 
 # (background_hex, foreground_hex, border_hex) per severity — tuned for crisp white surfaces
 _SEVERITY_COLORS_LIGHT: dict[str, tuple[str, str, str]] = {
@@ -149,19 +149,38 @@ def app_stylesheet(*, dark: bool | None = None) -> str:
         color: {COLOR_WHITE};
         font-weight: 700;
     }}
-    QFrame#MetadataCard, QFrame#AsarCard, QFrame#DiffBanner, QFrame#WatcherCard {{
+    QFrame#MetadataCard, QFrame#AsarCard, QFrame#DiffBanner, QFrame#WatcherCard, QFrame#StatusStrip, QFrame#SectionCard {{
         background-color: {COLOR_WHITE};
         border: 1px solid {COLOR_ICE_BORDER};
-        border-radius: 9px;
+        border-radius: 10px;
+    }}
+    QFrame#FlaggedCard {{
+        background-color: {COLOR_WHITE};
+        border: 1px solid #e7b4bc;
+        border-left: 4px solid #dc3545;
+        border-radius: 10px;
     }}
     QFrame#DropZone {{
         background-color: {COLOR_ICE_SURFACE};
-        border: 2px dashed #7aa7e8;
-        border-radius: 10px;
+        border: 1.5px dashed #8cb3de;
+        border-radius: 9px;
     }}
     QFrame#DropZone[dragActive="true"] {{
-        background-color: #dbeafe;
+        background-color: #dfeaf9;
         border-color: {COLOR_ROYAL};
+    }}
+    QPushButton#StatusPill {{
+        background-color: {COLOR_ICE_SURFACE};
+        color: {COLOR_NAVY};
+        border: 1px solid {COLOR_ICE_BORDER};
+        border-radius: 12px;
+        padding: 4px 12px;
+        font-weight: 600;
+        font-size: 12px;
+    }}
+    QPushButton#StatusPill:hover {{
+        background-color: #dfeaf9;
+        border-color: #9ec0e6;
     }}
     QLabel#MutedLabel {{
         color: {COLOR_MUTED_BLUE};

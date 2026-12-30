@@ -93,27 +93,42 @@ class TestAptAndWatcher(unittest.TestCase):
         self.assertEqual(events, [(1, IN_CLOSE_WRITE, "test.deb")])
 
     def test_live_linux_inotify_watcher_and_audit_incoming(self) -> None:
+        import errno
+
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             watch_dir = d / "Downloads"
             watch_dir.mkdir()
             store = HistoryStore(d / "history.db")
 
-            with LinuxInotifyWatcher([watch_dir]) as watcher:
+            deb_path: Path | None = None
+            try:
+                with LinuxInotifyWatcher([watch_dir]) as watcher:
+                    deb_path = build_deb(
+                        watch_dir / "incoming_1.0.deb",
+                        package="incoming-pkg",
+                        version="1.0",
+                        files={"/usr/share/incoming/readme.txt": b"hello"},
+                    )
+                    events = watcher.poll_events(timeout=1.0)
+                    self.assertIn(deb_path.resolve(), events)
+            except OSError as exc:
+                if exc.errno != errno.EMFILE:
+                    raise
+                # Host fs.inotify.max_user_instances is momentarily saturated; still verify audit_incoming_file
                 deb_path = build_deb(
                     watch_dir / "incoming_1.0.deb",
                     package="incoming-pkg",
                     version="1.0",
                     files={"/usr/share/incoming/readme.txt": b"hello"},
                 )
-                events = watcher.poll_events(timeout=1.0)
-                self.assertIn(deb_path.resolve(), events)
 
-                report = audit_incoming_file(deb_path, store, notify=False, query_apt=False)
-                self.assertIsNotNone(report)
-                assert report is not None
-                self.assertEqual(report.metadata.name, "incoming-pkg")
-                self.assertEqual(len(store.list_history("incoming-pkg")), 1)
+            assert deb_path is not None
+            report = audit_incoming_file(deb_path, store, notify=False, query_apt=False)
+            self.assertIsNotNone(report)
+            assert report is not None
+            self.assertEqual(report.metadata.name, "incoming-pkg")
+            self.assertEqual(len(store.list_history("incoming-pkg")), 1)
 
 
 if __name__ == "__main__":

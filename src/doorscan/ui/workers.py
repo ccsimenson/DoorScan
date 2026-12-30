@@ -13,6 +13,7 @@ from doorscan.apt import check_staged_apt_updates
 from doorscan.diff import diff_reports
 from doorscan.downloads import scan_download_directories
 from doorscan.flatpak import check_flatpak_updates
+from doorscan.inbox import build_inbox_snapshot
 from doorscan.inspector import inspect_archive
 from doorscan.models import AuditReport
 from doorscan.risk import evaluate_risk
@@ -218,5 +219,38 @@ class CommandRunnerWorker(QRunnable):
                 on_line=self.signals.output_line.emit,
             )
             self.signals.finished.emit(result)
+        except Exception as exc:  # pragma: no cover - surfaced to UI error handler
+            self.signals.error.emit(str(exc))
+
+
+class InboxRefreshWorker(QRunnable):
+    """Build the Inbox / Triage Dashboard snapshot off the UI thread (strictly read-only)."""
+
+    def __init__(
+        self,
+        *,
+        db_path: str | Path | None = None,
+        download_dirs: list[Path] | None = None,
+        query_apt: bool = True,
+        query_watcher: bool = True,
+    ) -> None:
+        super().__init__()
+        self.db_path = db_path
+        self.download_dirs = download_dirs
+        self.query_apt = query_apt
+        self.query_watcher = query_watcher
+        self.signals = WorkerSignals()
+
+    def run(self) -> None:
+        try:
+            self.signals.progress.emit("Refreshing Inbox triage queue…")
+            store = HistoryStore(self.db_path)
+            snapshot = build_inbox_snapshot(
+                store,
+                download_dirs=self.download_dirs,
+                query_apt=self.query_apt,
+                query_watcher=self.query_watcher,
+            )
+            self.signals.finished.emit(snapshot)
         except Exception as exc:  # pragma: no cover - surfaced to UI error handler
             self.signals.error.emit(str(exc))
