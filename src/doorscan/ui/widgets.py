@@ -348,6 +348,7 @@ class DropZone(QFrame):
         layout.addLayout(text_col, 1)
 
         self.open_btn = QPushButton("Open Package…")
+        self.open_btn.setObjectName("PrimaryButton")
         self.open_btn.clicked.connect(self.open_requested.emit)
         layout.addWidget(self.open_btn)
 

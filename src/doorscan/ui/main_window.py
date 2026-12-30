@@ -8,7 +8,7 @@ import subprocess
 from typing import Any
 
 from PyQt6.QtCore import QPoint, Qt, QThreadPool
-from PyQt6.QtGui import QColor
+from PyQt6.QtGui import QColor, QIcon
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -40,13 +40,21 @@ from doorscan import APP_ID, APP_NAME, __version__
 from doorscan.apt import UpgradablePackage
 from doorscan.binary import HIGH_ENTROPY_MIN_SIZE, HIGH_ENTROPY_THRESHOLD
 from doorscan.diff import diff_reports
+from doorscan.downloads import DownloadItem
+from doorscan.flatpak import FlatpakAppAudit, is_flatpak_available
 from doorscan.models import AuditReport, Finding, RepoClass, Severity
 from doorscan.report import format_bytes, format_report_json
 from doorscan.risk import evaluate_risk
 from doorscan.store import HistoryStore
-from doorscan.ui.theme import app_stylesheet, monospace_font, severity_colors
+from doorscan.ui.theme import apply_theme, monospace_font, severity_colors
 from doorscan.ui.widgets import DiffTextView, DropZone, FindingsTable, ProvenanceBadge, SeverityBadge
-from doorscan.ui.workers import AptCheckWorker, DiffWorker, InspectWorker
+from doorscan.ui.workers import (
+    AptCheckWorker,
+    DiffWorker,
+    DownloadsScanWorker,
+    FlatpakCheckWorker,
+    InspectWorker,
+)
 from doorscan.watcher import default_watch_dirs
 
 ARCHIVE_FILE_FILTER = (
@@ -72,22 +80,34 @@ def _high_entropy_blobs_in_report(report: AuditReport) -> dict[str, tuple[float,
 
 
 class MainWindow(QMainWindow):
-    """Primary DoorScan desktop window with 5 read-only audit & inspection views."""
+    """Primary DoorScan desktop window with 6 read-only audit & inspection views."""
 
     PAGE_OVERVIEW = 0
-    PAGE_DIFF = 1
-    PAGE_HISTORY = 2
-    PAGE_APT = 3
-    PAGE_WATCHER = 4
+    PAGE_DOWNLOADS = 1
+    PAGE_UPDATES = 2
+    PAGE_APT = 2  # Alias kept for backwards compatibility
+    PAGE_DIFF = 3
+    PAGE_HISTORY = 4
+    PAGE_WATCHER = 5
 
-    def __init__(self, db_path: str | Path | None = None, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        db_path: str | Path | None = None,
+        download_dirs: list[Path] | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName(APP_ID)
-        self.setWindowTitle(f"{APP_NAME} {__version__} — Read-Only Software Auditor")
-        self.resize(1220, 780)
-        self.setStyleSheet(app_stylesheet())
+        # KWin automatically appends "— DoorScan" from ApplicationDisplayName
+        self.setWindowTitle(f"Software Auditor (v{__version__})")
+        icon = QIcon.fromTheme("security-high")
+        if not icon.isNull():
+            self.setWindowIcon(icon)
+        self.resize(1240, 800)
+        apply_theme(self)
 
         self.db_path = Path(db_path) if db_path is not None else None
+        self.download_dirs = download_dirs
         self.store = HistoryStore(self.db_path)
         self.thread_pool = QThreadPool.globalInstance()
         self._active_workers: set[Any] = set()
@@ -95,7 +115,9 @@ class MainWindow(QMainWindow):
         self.current_report: AuditReport | None = None
         self.current_diff_pair: tuple[AuditReport, AuditReport] | None = None
         self._history_rows: list[dict[str, Any]] = []
+        self._download_items: list[DownloadItem] = []
         self._apt_packages: list[UpgradablePackage] = []
+        self._flatpak_items: list[FlatpakAppAudit] = []
 
         self._build_shell()
         self.refresh_history()
@@ -113,13 +135,14 @@ class MainWindow(QMainWindow):
         # Left sidebar
         self.sidebar = QListWidget()
         self.sidebar.setObjectName("DoorScanSidebar")
-        self.sidebar.setFixedWidth(210)
+        self.sidebar.setFixedWidth(215)
         self.sidebar.addItems(
             [
                 "Overview / Inspect",
+                "Downloads",
+                "Pending Updates",
                 "Compare / Diff",
                 "History",
-                "APT Updates",
                 "Watcher Status",
             ]
         )
@@ -130,9 +153,10 @@ class MainWindow(QMainWindow):
         # Stacked content area
         self.stack = QStackedWidget()
         self.stack.addWidget(self._build_overview_page())
+        self.stack.addWidget(self._build_downloads_page())
+        self.stack.addWidget(self._build_updates_page())
         self.stack.addWidget(self._build_diff_page())
         self.stack.addWidget(self._build_history_page())
-        self.stack.addWidget(self._build_apt_page())
         self.stack.addWidget(self._build_watcher_page())
         root_layout.addWidget(self.stack, 1)
 
@@ -152,7 +176,9 @@ class MainWindow(QMainWindow):
     def _on_nav_changed(self, idx: int) -> None:
         if 0 <= idx < self.stack.count():
             self.stack.setCurrentIndex(idx)
-            if idx == self.PAGE_HISTORY:
+            if idx == self.PAGE_DOWNLOADS:
+                self.refresh_downloads()
+            elif idx == self.PAGE_HISTORY:
                 self.refresh_history()
             elif idx == self.PAGE_DIFF:
                 self._refresh_diff_history_selectors()
@@ -955,12 +981,217 @@ class MainWindow(QMainWindow):
         return deleted
 
     # ------------------------------------------------------------------
-    # Page 3: APT Updates
+    # Page 1: Downloads (~/Downloads & ~/Downloads/deb_files)
     # ------------------------------------------------------------------
-    def _build_apt_page(self) -> QWidget:
+    def _build_downloads_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
+
+        bar = QHBoxLayout()
+        self.dl_refresh_btn = QPushButton("Refresh Downloads")
+        self.dl_refresh_btn.clicked.connect(self.refresh_downloads)
+        bar.addWidget(self.dl_refresh_btn)
+
+        self.dl_scan_selected_btn = QPushButton("Inspect / Audit Selected")
+        self.dl_scan_selected_btn.setEnabled(False)
+        self.dl_scan_selected_btn.clicked.connect(self._inspect_selected_download)
+        bar.addWidget(self.dl_scan_selected_btn)
+
+        self.dl_scan_all_btn = QPushButton("Audit All New")
+        self.dl_scan_all_btn.setEnabled(False)
+        self.dl_scan_all_btn.clicked.connect(self._audit_all_new_downloads)
+        bar.addWidget(self.dl_scan_all_btn)
+
+        self.dl_search = QLineEdit()
+        self.dl_search.setPlaceholderText("Filter downloads by filename, package, status, or risk…")
+        self.dl_search.setClearButtonEnabled(True)
+        self.dl_search.textChanged.connect(self._render_download_rows)
+        bar.addWidget(self.dl_search, 1)
+
+        self.dl_summary_label = QLabel("Click 'Refresh Downloads' to scan watched folders.")
+        self.dl_summary_label.setObjectName("MutedLabel")
+        bar.addWidget(self.dl_summary_label)
+        layout.addLayout(bar)
+
+        self.downloads_table = QTableWidget(0, 8)
+        self.downloads_table.setHorizontalHeaderLabels(
+            ["Status", "Risk", "Score", "File", "Package / Version", "Size", "Diff Status", "Modified"]
+        )
+        self.downloads_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.downloads_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.downloads_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.downloads_table.setAlternatingRowColors(True)
+        self.downloads_table.verticalHeader().setVisible(False)
+        self.downloads_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.downloads_table.customContextMenuRequested.connect(self._show_downloads_context_menu)
+        self.downloads_table.itemSelectionChanged.connect(self._on_download_selection_changed)
+        self.downloads_table.cellDoubleClicked.connect(lambda _r, _c: self._inspect_selected_download())
+        dh = self.downloads_table.horizontalHeader()
+        for col in (0, 1, 2, 5):
+            dh.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        for col in (3, 4, 6, 7):
+            dh.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.downloads_table, 1)
+
+        dirs = self.download_dirs if self.download_dirs is not None else default_watch_dirs()
+        hint = QLabel(
+            f"Monitored folders: {', '.join(str(d) for d in dirs)} — double-click any archive to inspect or audit."
+        )
+        hint.setObjectName("MutedLabel")
+        layout.addWidget(hint)
+        return page
+
+    def refresh_downloads(self) -> None:
+        worker = DownloadsScanWorker(directories=self.download_dirs, db_path=self.db_path)
+        self._start_worker(worker, self.display_downloads)
+
+    def display_downloads(self, items: list[DownloadItem]) -> None:
+        """Populate the Downloads table from a list of DownloadItems (UI-thread safe)."""
+        self._download_items = list(items)
+        new_cnt = sum(1 for it in self._download_items if it.status == "new")
+        aud_cnt = len(self._download_items) - new_cnt
+        self.dl_summary_label.setText(f"{len(self._download_items)} archives ({new_cnt} new, {aud_cnt} audited)")
+        self.dl_scan_all_btn.setEnabled(new_cnt > 0)
+        self._render_download_rows()
+
+    def _render_download_rows(self) -> None:
+        needle = self.dl_search.text().strip().lower()
+        filtered = [
+            it
+            for it in self._download_items
+            if not needle
+            or needle
+            in " ".join(
+                [it.filename, it.package_name, it.version, it.status, it.risk_level, it.directory]
+            ).lower()
+        ]
+        self.downloads_table.setRowCount(len(filtered))
+        for idx, it in enumerate(filtered):
+            st_item = QTableWidgetItem("AUDITED" if it.status == "audited" else "NEW")
+            st_item.setData(Qt.ItemDataRole.UserRole, it)
+            st_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            if it.status == "new":
+                bg_n, fg_n, _ = severity_colors("INFO")
+                st_item.setBackground(QColor(bg_n))
+                st_item.setForeground(QColor(fg_n))
+
+            risk_item = QTableWidgetItem(it.risk_level or "—")
+            risk_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            if it.risk_level:
+                bg, fg, _ = severity_colors(it.risk_level)
+                risk_item.setBackground(QColor(bg))
+                risk_item.setForeground(QColor(fg))
+
+            score_item = QTableWidgetItem(str(it.score) if it.score is not None else "—")
+            score_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+            file_item = QTableWidgetItem(it.filename)
+            file_item.setToolTip(it.path)
+
+            pkg_ver = f"{it.package_name} {it.version}".strip() if it.package_name else "—"
+            pkg_item = QTableWidgetItem(pkg_ver)
+            size_item = QTableWidgetItem(format_bytes(it.file_size))
+            size_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+            if it.has_previous_version and it.previous_version:
+                diff_txt = f"diff vs {it.previous_version}"
+            elif it.status == "audited":
+                diff_txt = "baseline"
+            else:
+                diff_txt = "not audited yet"
+            diff_item = QTableWidgetItem(diff_txt)
+            mod_item = QTableWidgetItem(it.modified_at)
+
+            self.downloads_table.setItem(idx, 0, st_item)
+            self.downloads_table.setItem(idx, 1, risk_item)
+            self.downloads_table.setItem(idx, 2, score_item)
+            self.downloads_table.setItem(idx, 3, file_item)
+            self.downloads_table.setItem(idx, 4, pkg_item)
+            self.downloads_table.setItem(idx, 5, size_item)
+            self.downloads_table.setItem(idx, 6, diff_item)
+            self.downloads_table.setItem(idx, 7, mod_item)
+
+        self._on_download_selection_changed()
+
+    def _selected_download_item(self) -> DownloadItem | None:
+        rows = self.downloads_table.selectionModel().selectedRows()
+        if not rows:
+            return None
+        item = self.downloads_table.item(rows[0].row(), 0)
+        data = item.data(Qt.ItemDataRole.UserRole) if item else None
+        return data if isinstance(data, DownloadItem) else None
+
+    def _on_download_selection_changed(self) -> None:
+        self.dl_scan_selected_btn.setEnabled(self._selected_download_item() is not None)
+
+    def _inspect_selected_download(self) -> None:
+        dl = self._selected_download_item()
+        if dl is None:
+            return
+        if dl.status == "audited" and dl.history_id is not None:
+            report = self.store.get_by_id(dl.history_id)
+            if report is not None:
+                self.display_report(report)
+                self.sidebar.setCurrentRow(self.PAGE_OVERVIEW)
+                return
+        self.inspect_file(dl.path)
+
+    def _audit_all_new_downloads(self) -> None:
+        pending = [it for it in self._download_items if it.status == "new"]
+        for it in pending:
+            worker = InspectWorker(it.path, query_apt=True, save_history=True, db_path=self.db_path)
+            self._start_worker(worker, lambda r: (self.display_report(r), self.refresh_history(), self.refresh_downloads()))
+
+    def _show_downloads_context_menu(self, pos: QPoint) -> None:
+        row = self.downloads_table.rowAt(pos.y())
+        if row < 0:
+            return
+        self.downloads_table.selectRow(row)
+        dl = self._selected_download_item()
+        if dl is None:
+            return
+
+        menu = QMenu(self)
+        act_open = menu.addAction("Open Audited Report" if dl.status == "audited" else "Audit Now (Read-Only)")
+        act_rescan = menu.addAction("Re-scan Archive")
+        act_cmp = menu.addAction("Compare with Previous Version")
+        act_cmp.setEnabled(dl.has_previous_version and dl.history_id is not None)
+        act_copy = menu.addAction("Copy File Path")
+
+        chosen = menu.exec(self.downloads_table.viewport().mapToGlobal(pos))
+        if chosen == act_open:
+            self._inspect_selected_download()
+        elif chosen == act_rescan:
+            self.inspect_file(dl.path)
+        elif chosen == act_cmp and dl.history_id is not None:
+            self.compare_history_entry_with_previous(dl.history_id, dl.package_name)
+        elif chosen == act_copy:
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.setText(dl.path)
+            self.status_label.setText("Copied download path to clipboard.")
+
+    # ------------------------------------------------------------------
+    # Page 2: Pending Updates (APT + Flatpak Permission Diffs)
+    # ------------------------------------------------------------------
+    def _build_updates_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
+
+        self.updates_tabs = QTabWidget()
+        self.updates_tabs.addTab(self._build_apt_tab(), "APT Packages")
+        self.updates_tabs.addTab(self._build_flatpak_tab(), "Flatpak Updates & Permissions")
+        layout.addWidget(self.updates_tabs, 1)
+        return page
+
+    def _build_apt_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(8, 10, 8, 8)
         layout.setSpacing(10)
 
         bar = QHBoxLayout()
@@ -1002,6 +1233,171 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.apt_table, 1)
 
         return page
+
+    def _build_flatpak_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(8, 10, 8, 8)
+        layout.setSpacing(10)
+
+        bar = QHBoxLayout()
+        self.fpk_updates_btn = QPushButton("Check Flatpak Updates")
+        self.fpk_updates_btn.clicked.connect(lambda: self.run_flatpak_check(include_installed=False))
+        bar.addWidget(self.fpk_updates_btn)
+
+        self.fpk_installed_btn = QPushButton("Audit Installed Flatpaks")
+        self.fpk_installed_btn.clicked.connect(lambda: self.run_flatpak_check(include_installed=True))
+        bar.addWidget(self.fpk_installed_btn)
+
+        bar.addStretch(1)
+        fpk_default = (
+            "Click 'Check Flatpak Updates' or 'Audit Installed Flatpaks' to inspect sandbox permissions."
+            if is_flatpak_available()
+            else "flatpak CLI not detected on this system."
+        )
+        self.fpk_summary_label = QLabel(fpk_default)
+        self.fpk_summary_label.setObjectName("MutedLabel")
+        bar.addWidget(self.fpk_summary_label)
+        layout.addLayout(bar)
+
+        splitter = QSplitter(Qt.Orientation.Vertical)
+
+        self.flatpak_table = QTableWidget(0, 7)
+        self.flatpak_table.setHorizontalHeaderLabels(
+            ["Type", "Risk", "Score", "Application", "Version / Branch", "Remote", "Permissions"]
+        )
+        self.flatpak_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.flatpak_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.flatpak_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.flatpak_table.setAlternatingRowColors(True)
+        self.flatpak_table.verticalHeader().setVisible(False)
+        self.flatpak_table.itemSelectionChanged.connect(self._on_flatpak_selection_changed)
+        fh = self.flatpak_table.horizontalHeader()
+        for col in (0, 1, 2):
+            fh.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        for col in (3, 4, 5, 6):
+            fh.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
+        splitter.addWidget(self.flatpak_table)
+
+        detail_wrap = QWidget()
+        d_layout = QVBoxLayout(detail_wrap)
+        d_layout.setContentsMargins(0, 4, 0, 0)
+        d_layout.setSpacing(4)
+        d_hdr = QLabel("Sandbox Permission Diff & Risk Findings")
+        d_hdr.setObjectName("MutedLabel")
+        d_layout.addWidget(d_hdr)
+        self.flatpak_perm_view = DiffTextView()
+        self.flatpak_perm_view.setPlaceholderText(
+            "Select a Flatpak entry above to view sandbox permissions and any newly added escalations."
+        )
+        d_layout.addWidget(self.flatpak_perm_view, 1)
+        splitter.addWidget(detail_wrap)
+
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        layout.addWidget(splitter, 1)
+        return page
+
+    def run_flatpak_check(self, *, include_installed: bool = False) -> None:
+        worker = FlatpakCheckWorker(include_installed=include_installed)
+        self._start_worker(worker, self.display_flatpak_audits)
+
+    def display_flatpak_audits(self, items: list[FlatpakAppAudit]) -> None:
+        """Populate the Flatpak Updates & Permissions tab (UI-thread safe)."""
+        self._flatpak_items = list(items)
+        upd_cnt = sum(1 for it in self._flatpak_items if it.is_update)
+        inst_cnt = len(self._flatpak_items) - upd_cnt
+        if not self._flatpak_items:
+            self.fpk_summary_label.setText("No pending Flatpak updates found.")
+        else:
+            self.fpk_summary_label.setText(
+                f"{len(self._flatpak_items)} Flatpak entries ({upd_cnt} updates, {inst_cnt} installed audited)"
+            )
+
+        self.flatpak_table.setRowCount(len(self._flatpak_items))
+        for idx, it in enumerate(self._flatpak_items):
+            kind_item = QTableWidgetItem("UPDATE" if it.is_update else "INSTALLED")
+            kind_item.setData(Qt.ItemDataRole.UserRole, it)
+            kind_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+
+            risk_item = QTableWidgetItem(it.risk_level)
+            risk_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            bg, fg, _ = severity_colors(it.risk_level)
+            risk_item.setBackground(QColor(bg))
+            risk_item.setForeground(QColor(fg))
+
+            score_item = QTableWidgetItem(str(it.score))
+            score_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+            app_label = f"{it.name} ({it.app_id})" if it.name and it.name != it.app_id else it.app_id
+            app_item = QTableWidgetItem(app_label)
+
+            if it.is_update:
+                ver_txt = f"{it.installed_version or '?'} → {it.candidate_version or '?'} [{it.branch}]"
+            else:
+                ver_txt = f"{it.installed_version or '—'} [{it.branch}]"
+            ver_item = QTableWidgetItem(ver_txt)
+
+            remote_item = QTableWidgetItem(f"{it.origin or '—'} ({it.installation})")
+
+            if it.permission_diff is not None:
+                perm_txt = f"+{len(it.permission_diff.added)} added / -{len(it.permission_diff.removed)} removed"
+            elif it.current_permissions is not None:
+                perm_txt = f"{len(it.current_permissions.to_tokens())} active permissions"
+            else:
+                perm_txt = "—"
+            perm_item = QTableWidgetItem(perm_txt)
+
+            self.flatpak_table.setItem(idx, 0, kind_item)
+            self.flatpak_table.setItem(idx, 1, risk_item)
+            self.flatpak_table.setItem(idx, 2, score_item)
+            self.flatpak_table.setItem(idx, 3, app_item)
+            self.flatpak_table.setItem(idx, 4, ver_item)
+            self.flatpak_table.setItem(idx, 5, remote_item)
+            self.flatpak_table.setItem(idx, 6, perm_item)
+
+        if self._flatpak_items:
+            self.flatpak_table.selectRow(0)
+        else:
+            self.flatpak_perm_view.clear()
+
+    def _on_flatpak_selection_changed(self) -> None:
+        rows = self.flatpak_table.selectionModel().selectedRows()
+        if not rows:
+            self.flatpak_perm_view.clear()
+            return
+        item = self.flatpak_table.item(rows[0].row(), 0)
+        audit = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if not isinstance(audit, FlatpakAppAudit):
+            self.flatpak_perm_view.clear()
+            return
+
+        lines: list[str] = [
+            f"--- {audit.app_id} ({audit.origin}/{audit.installation}, branch {audit.branch})",
+            f"+++ Risk: {audit.risk_level} (score: {audit.score})",
+        ]
+        if audit.findings:
+            lines.append("@@ Risk Findings @@")
+            for f in audit.findings:
+                lines.append(f"  [{f.severity}] {f.rule_id} (+{f.score}): {f.title} — {f.evidence or f.detail}")
+        else:
+            lines.append("@@ No high-risk sandbox escalations detected @@")
+
+        if audit.permission_diff is not None:
+            pd = audit.permission_diff
+            lines.append(f"@@ Permission Diff (+{len(pd.added)} / -{len(pd.removed)}, {pd.unchanged_count} unchanged) @@")
+            for tok in pd.added:
+                lines.append(f"+{tok}")
+            for tok in pd.removed:
+                lines.append(f"-{tok}")
+            if not pd.added and not pd.removed:
+                lines.append("  (No sandbox permission changes in this update)")
+        elif audit.current_permissions is not None:
+            tokens = audit.current_permissions.to_tokens()
+            lines.append(f"@@ Active Sandbox Permissions ({len(tokens)}) @@")
+            for tok in tokens:
+                lines.append(f"  {tok}")
+        self.flatpak_perm_view.setPlainText("\n".join(lines))
 
     def run_apt_check(self, *, download: bool = False) -> None:
         worker = AptCheckWorker(download=download, db_path=self.db_path, save_history=True)

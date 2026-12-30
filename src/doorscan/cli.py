@@ -10,6 +10,7 @@ from typing import Sequence
 
 from doorscan import __version__
 from doorscan.apt import check_staged_apt_updates
+from doorscan.flatpak import check_flatpak_updates
 from doorscan.inspector import inspect_archive
 from doorscan.models import RepoClass, Severity
 from doorscan.report import format_history_table, format_report_json, format_report_text
@@ -218,6 +219,41 @@ def _cmd_apt_hook(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_flatpak_check(args: argparse.Namespace) -> int:
+    items = check_flatpak_updates(include_installed=args.installed)
+    if args.json:
+        print(json.dumps([i.to_dict() for i in items], indent=2))
+        return 0
+
+    if not items:
+        print("No Flatpak updates found." if not args.installed else "No Flatpak applications found.")
+        return 0
+
+    for item in items:
+        tag = "UPDATE" if item.is_update else "INSTALLED"
+        ver = (
+            f"{item.installed_version or '?'} -> {item.candidate_version or '?'}"
+            if item.is_update
+            else (item.installed_version or item.branch)
+        )
+        print(
+            f"[{tag}] {item.app_id} ({ver}, {item.origin}/{item.installation}) | "
+            f"{item.risk_level} (score={item.score})"
+        )
+        if item.permission_diff is not None:
+            print(
+                f"  Permissions delta: +{len(item.permission_diff.added)} added, "
+                f"-{len(item.permission_diff.removed)} removed"
+            )
+            for p in item.permission_diff.added[:6]:
+                print(f"    + {p}")
+            for p in item.permission_diff.removed[:6]:
+                print(f"    - {p}")
+        for f in item.findings[:4]:
+            print(f"  [{f.severity}] {f.rule_id} (+{f.score}): {f.title} ({f.evidence or ''})")
+    return 0
+
+
 def _cmd_gui(args: argparse.Namespace) -> int:
     from doorscan.ui import launch_gui
 
@@ -261,6 +297,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_apt.add_argument("--no-save", action="store_true", help="Do not persist snapshots to history DB")
     p_apt.add_argument("--db", help="Override SQLite history database path")
     p_apt.set_defaults(func=_cmd_apt_check)
+
+    # flatpak-check
+    p_fpk = sub.add_parser(
+        "flatpak-check",
+        help="Check pending Flatpak updates and audit sandbox permission diffs",
+    )
+    p_fpk.add_argument(
+        "--installed",
+        action="store_true",
+        help="Also audit currently installed Flatpak applications",
+    )
+    p_fpk.add_argument("--json", action="store_true", help="Output JSON report")
+    p_fpk.set_defaults(func=_cmd_flatpak_check)
 
     # history
     p_hist = sub.add_parser("history", help="View locally stored inspection history")

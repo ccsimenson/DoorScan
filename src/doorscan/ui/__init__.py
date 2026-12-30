@@ -16,10 +16,11 @@ def launch_gui(
     db_path: str | Path | None = None,
 ) -> int:
     """Create the QApplication, configure KDE/Wayland/X11 desktop metadata, and show MainWindow."""
+    from PyQt6.QtGui import QIcon
     from PyQt6.QtWidgets import QApplication
 
     from doorscan.ui.main_window import MainWindow
-    from doorscan.ui.theme import app_stylesheet
+    from doorscan.ui.theme import apply_theme
 
     app = QApplication.instance()
     created = False
@@ -32,7 +33,10 @@ def launch_gui(
     app.setOrganizationName(APP_NAME)
     app.setOrganizationDomain("doorscan.org")
     app.setDesktopFileName(APP_ID)
-    app.setStyleSheet(app_stylesheet(dark=None))
+    icon = QIcon.fromTheme("security-high")
+    if not icon.isNull():
+        app.setWindowIcon(icon)
+    apply_theme(app)
 
     window = MainWindow(db_path=db_path)
     window.show()

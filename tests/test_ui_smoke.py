@@ -33,7 +33,9 @@ class TestDoorScanUISmoke(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory(prefix="doorscan-ui-test-")
         self.tmp_dir = Path(self._tmp.name)
         self.db_path = self.tmp_dir / "history.db"
-        self.window = MainWindow(db_path=self.db_path)
+        self.dl_dir = self.tmp_dir / "Downloads"
+        self.dl_dir.mkdir()
+        self.window = MainWindow(db_path=self.db_path, download_dirs=[self.dl_dir])
 
     def tearDown(self) -> None:
         self.window.close()
@@ -41,10 +43,11 @@ class TestDoorScanUISmoke(unittest.TestCase):
         self._app.processEvents()
         self._tmp.cleanup()
 
-    def test_main_window_instantiates_with_five_views(self) -> None:
+    def test_main_window_instantiates_with_six_views(self) -> None:
         self.assertEqual(self.window.objectName(), APP_ID)
-        self.assertEqual(self.window.sidebar.count(), 5)
-        self.assertEqual(self.window.stack.count(), 5)
+        self.assertEqual(self.window.sidebar.count(), 6)
+        self.assertEqual(self.window.stack.count(), 6)
+        self.assertEqual(self.window.updates_tabs.count(), 2)
         self.assertFalse(self.window.export_json_btn.isEnabled())
         self.assertFalse(self.window.asar_card.isVisible())
 
@@ -190,6 +193,71 @@ class TestDoorScanUISmoke(unittest.TestCase):
         self.assertTrue(dv.isReadOnly())
         self.assertIn("+curl", dv.toPlainText())
         dv.deleteLater()
+
+    def test_downloads_tab_displays_audited_and_new_items(self) -> None:
+        from doorscan.downloads import scan_download_directories
+
+        store = HistoryStore(self.db_path)
+        deb_aud = build_deb(
+            self.dl_dir / "audpkg_1.0.0_amd64.deb",
+            package="audpkg",
+            version="1.0.0",
+            files={"/usr/share/audpkg/x.txt": b"v1"},
+        )
+        r = inspect_archive(deb_aud, query_apt=False)
+        store.save_report(r)
+        build_deb(
+            self.dl_dir / "audpkg_1.1.0_amd64.deb",
+            package="audpkg",
+            version="1.1.0",
+            files={"/usr/share/audpkg/x.txt": b"v2"},
+        )
+
+        items = scan_download_directories([self.dl_dir], store=store)
+        self.window.display_downloads(items)
+        self.assertEqual(self.window.downloads_table.rowCount(), 2)
+        self.assertTrue(self.window.dl_scan_all_btn.isEnabled())
+        self.assertIn("1 new, 1 audited", self.window.dl_summary_label.text())
+
+        # Search filter works
+        self.window.dl_search.setText("1.1.0")
+        self.assertEqual(self.window.downloads_table.rowCount(), 1)
+        self.window.dl_search.setText("")
+        self.assertEqual(self.window.downloads_table.rowCount(), 2)
+
+    def test_flatpak_tab_displays_permission_diff_and_escalations(self) -> None:
+        from doorscan.flatpak import FlatpakAppAudit, diff_flatpak_permissions, parse_flatpak_permissions
+
+        cur = parse_flatpak_permissions("[Context]\nshared=network;\nsockets=wayland;\n")
+        inc = parse_flatpak_permissions(
+            "[Context]\nshared=network;\nsockets=wayland;\nfilesystems=host;\n"
+            "[Session Bus Policy]\norg.freedesktop.Flatpak=talk\n"
+        )
+        pdiff = diff_flatpak_permissions(cur, inc, app_id="org.demo.FlatApp")
+        audit = FlatpakAppAudit(
+            app_id="org.demo.FlatApp",
+            name="Demo FlatApp",
+            branch="stable",
+            origin="flathub",
+            installation="system",
+            installed_version="1.0",
+            candidate_version="1.1",
+            is_update=True,
+            current_permissions=cur,
+            incoming_permissions=inc,
+            permission_diff=pdiff,
+            findings=pdiff.findings,
+            score=pdiff.score,
+            risk_level=pdiff.risk_level,
+        )
+
+        self.window.display_flatpak_audits([audit])
+        self.assertEqual(self.window.flatpak_table.rowCount(), 1)
+        self.assertIn("1 updates", self.window.fpk_summary_label.text())
+        perm_txt = self.window.flatpak_perm_view.toPlainText()
+        self.assertIn("+filesystem=host", perm_txt)
+        self.assertIn("+talk-name=org.freedesktop.Flatpak", perm_txt)
+        self.assertIn("FPK-ESC-001", perm_txt)
 
 
 if __name__ == "__main__":

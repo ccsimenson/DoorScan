@@ -10,6 +10,8 @@ from PyQt6.QtCore import QObject, QRunnable, pyqtSignal
 
 from doorscan.apt import check_staged_apt_updates
 from doorscan.diff import diff_reports
+from doorscan.downloads import scan_download_directories
+from doorscan.flatpak import check_flatpak_updates
 from doorscan.inspector import inspect_archive
 from doorscan.models import AuditReport
 from doorscan.risk import evaluate_risk
@@ -146,5 +148,51 @@ class AptCheckWorker(QRunnable):
                 save=self.save_history,
             )
             self.signals.finished.emit(result)
+        except Exception as exc:  # pragma: no cover - surfaced to UI error handler
+            self.signals.error.emit(str(exc))
+
+
+class DownloadsScanWorker(QRunnable):
+    """Scan download directories for .deb/.tar.* files and match against HistoryStore."""
+
+    def __init__(
+        self,
+        *,
+        directories: list[Path] | None = None,
+        db_path: str | Path | None = None,
+    ) -> None:
+        super().__init__()
+        self.directories = directories
+        self.db_path = db_path
+        self.signals = WorkerSignals()
+
+    def run(self) -> None:
+        try:
+            self.signals.progress.emit("Scanning Downloads folders for software archives…")
+            store = HistoryStore(self.db_path)
+            items = scan_download_directories(self.directories, store=store)
+            self.signals.finished.emit(items)
+        except Exception as exc:  # pragma: no cover - surfaced to UI error handler
+            self.signals.error.emit(str(exc))
+
+
+class FlatpakCheckWorker(QRunnable):
+    """Check pending Flatpak updates and sandbox permission diffs off the UI thread."""
+
+    def __init__(self, *, include_installed: bool = False) -> None:
+        super().__init__()
+        self.include_installed = include_installed
+        self.signals = WorkerSignals()
+
+    def run(self) -> None:
+        try:
+            msg = (
+                "Auditing Flatpak updates and installed permissions…"
+                if self.include_installed
+                else "Checking pending Flatpak updates & permission diffs…"
+            )
+            self.signals.progress.emit(msg)
+            items = check_flatpak_updates(include_installed=self.include_installed)
+            self.signals.finished.emit(items)
         except Exception as exc:  # pragma: no cover - surfaced to UI error handler
             self.signals.error.emit(str(exc))
