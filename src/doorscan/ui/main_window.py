@@ -39,6 +39,7 @@ from PyQt6.QtWidgets import (
 from doorscan import APP_ID, APP_NAME, __version__
 from doorscan.actions import (
     ActionResult,
+    build_apt_update_command,
     build_flatpak_update_command,
     build_hold_command,
     build_install_deb_command,
@@ -1851,7 +1852,12 @@ class MainWindow(QMainWindow):
         layout.setSpacing(10)
 
         bar = QHBoxLayout()
-        self.apt_check_btn = QPushButton("Check Upgradable Packages")
+        self.apt_refresh_lists_btn = QPushButton("Refresh APT Lists…")
+        self.apt_refresh_lists_btn.setToolTip("Run 'pkexec apt-get update' to refresh repository indexes (installs nothing)")
+        self.apt_refresh_lists_btn.clicked.connect(self._refresh_apt_lists)
+        bar.addWidget(self.apt_refresh_lists_btn)
+
+        self.apt_check_btn = QPushButton("Check Upgradable")
         self.apt_check_btn.clicked.connect(lambda: self.run_apt_check(download=False))
         bar.addWidget(self.apt_check_btn)
 
@@ -2482,6 +2488,22 @@ class MainWindow(QMainWindow):
         item = self.apt_table.item(rows[0].row(), 0)
         pkg = item.data(Qt.ItemDataRole.UserRole) if item else None
         return pkg if isinstance(pkg, UpgradablePackage) else None
+
+    def _refresh_apt_lists(self) -> None:
+        cmd = build_apt_update_command()
+        if not self._confirm_privileged_action(
+            title="Refresh APT Package Lists",
+            summary="Refresh configured APT repository indexes via pkexec (no packages will be installed).",
+            command=cmd,
+            risk_level="LOW",
+        ):
+            return
+
+        def _after_update(_res: ActionResult) -> None:
+            self.run_apt_check(download=False)
+            self.refresh_inbox()
+
+        self._run_action_with_log("Refresh APT Package Lists", cmd, on_success=_after_update)
 
     def _upgrade_selected_apt_row(self) -> None:
         pkg = self._selected_apt_pkg()

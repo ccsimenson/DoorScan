@@ -52,6 +52,7 @@ class TestDoorScanUISmoke(unittest.TestCase):
         self.assertEqual(self.window.sidebar.count(), 6)
         self.assertEqual(self.window.stack.count(), 6)
         self.assertEqual(self.window.updates_tabs.count(), 2)
+        self.assertTrue(self.window.apt_refresh_lists_btn.isEnabled())
         self.assertFalse(self.window.export_json_btn.isEnabled())
         self.assertFalse(self.window.asar_card.isVisible())
 

@@ -42,6 +42,11 @@ def validate_flatpak_ref(app_id: str, branch: str = "stable") -> tuple[str, str]
     return aid, br
 
 
+def build_apt_update_command() -> list[str]:
+    """Build a safe argv list to refresh APT repository package lists via pkexec."""
+    return ["pkexec", "apt-get", "update"]
+
+
 def build_install_deb_command(deb_path: Path | str) -> list[str]:
     """Build a safe argv list to install a local .deb via pkexec + apt-get."""
     resolved = Path(deb_path).expanduser().resolve()

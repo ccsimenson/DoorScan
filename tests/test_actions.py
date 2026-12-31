@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from doorscan.actions import (
+    build_apt_update_command,
     build_flatpak_update_command,
     build_hold_command,
     build_install_deb_command,
@@ -35,6 +36,7 @@ class TestActions(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build_install_deb_command(txt)
 
+        self.assertEqual(build_apt_update_command(), ["pkexec", "apt-get", "update"])
         self.assertEqual(
             build_upgrade_apt_command("curl"),
             ["pkexec", "apt-get", "install", "--only-upgrade", "-y", "curl"],
