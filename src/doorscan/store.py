@@ -46,12 +46,14 @@ class HistoryStore:
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path))
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 5000")
         return conn
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS audits (
@@ -126,27 +128,27 @@ class HistoryStore:
         self,
         package_name: str,
         exclude_sha256: str = "",
+        archive_format: str = "",
     ) -> AuditReport | None:
-        """Return the most recently saved snapshot for package_name with a different SHA-256."""
+        """Return the most recently saved snapshot for package_name (optionally matching archive_format)."""
+        clauses = ["package_name = ?"]
+        params: list[Any] = [package_name]
+        if exclude_sha256:
+            clauses.append("sha256 != ?")
+            params.append(exclude_sha256)
+        if archive_format:
+            clauses.append("archive_format = ?")
+            params.append(archive_format)
+        where_sql = " AND ".join(clauses)
         with self._connect() as conn:
-            if exclude_sha256:
-                row = conn.execute(
-                    """
-                    SELECT report_json FROM audits
-                    WHERE package_name = ? AND sha256 != ?
-                    ORDER BY id DESC LIMIT 1
-                    """,
-                    (package_name, exclude_sha256),
-                ).fetchone()
-            else:
-                row = conn.execute(
-                    """
-                    SELECT report_json FROM audits
-                    WHERE package_name = ?
-                    ORDER BY id DESC LIMIT 1
-                    """,
-                    (package_name,),
-                ).fetchone()
+            row = conn.execute(
+                f"""
+                SELECT report_json FROM audits
+                WHERE {where_sql}
+                ORDER BY id DESC LIMIT 1
+                """,
+                params,
+            ).fetchone()
         if not row:
             return None
         return _decode_report_payload(row["report_json"])

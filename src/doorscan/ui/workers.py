@@ -55,6 +55,7 @@ class InspectWorker(QRunnable):
             prev = store.get_latest_previous(
                 initial.metadata.name,
                 exclude_sha256=initial.metadata.sha256,
+                archive_format=initial.metadata.archive_format,
             )
             if prev is not None:
                 self.signals.progress.emit(

@@ -13,6 +13,7 @@ import subprocess
 import tarfile
 import tempfile
 from typing import Any
+import zipfile
 
 
 def make_high_entropy_bytes(size: int = 24 * 1024, seed: int = 1337) -> bytes:
@@ -366,4 +367,88 @@ def build_tarball(
             _ = proc
     else:
         raise ValueError(f"Unsupported test tarball fmt: {fmt}")
+    return dest
+
+
+def build_zip(
+    dest: Path,
+    files: dict[str, bytes | tuple[bytes, int]],
+) -> Path:
+    """Create a .zip archive with Unix permission bits preserved."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for name, spec in files.items():
+            if isinstance(spec, tuple):
+                data, mode = spec
+            else:
+                data, mode = spec, 0o644
+            zi = zipfile.ZipInfo(name)
+            zi.external_attr = ((0o100000 | mode) & 0xFFFF) << 16
+            zf.writestr(zi, data)
+    return dest
+
+
+def build_appimage(
+    dest: Path,
+    files: dict[str, bytes | tuple[bytes, int]],
+) -> Path:
+    """Create a real Type 2 AppImage (ELF64 stub + SquashFS v4 payload via mksquashfs)."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    elf_stub = make_elf64_binary(["appimage_runtime_main"], min_size=4096)
+    with tempfile.TemporaryDirectory(prefix="doorscan-test-appimage-") as tmp:
+        root = Path(tmp) / "AppDir"
+        root.mkdir(parents=True)
+        for rel_path, spec in files.items():
+            if isinstance(spec, tuple):
+                data, mode = spec
+            else:
+                data, mode = spec, 0o644
+            target = root / rel_path.lstrip("/")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            os.chmod(target, mode)
+
+        sq_path = Path(tmp) / "payload.squashfs"
+        proc = subprocess.run(
+            ["mksquashfs", str(root), str(sq_path), "-quiet", "-noappend", "-no-progress"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"mksquashfs failed: {proc.stderr}")
+        dest.write_bytes(elf_stub + sq_path.read_bytes())
+        os.chmod(dest, 0o755)
+    return dest
+
+
+def build_run_installer(
+    dest: Path,
+    script_header: str,
+    *,
+    embedded_tar_files: dict[str, bytes | tuple[bytes, int]] | None = None,
+    raw_trailing_payload: bytes | None = None,
+) -> Path:
+    """Create a Makeself-style hybrid .run installer (shell stub + __ARCHIVE_BELOW__ + payload)."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    body = script_header.rstrip("\n") + "\n__ARCHIVE_BELOW__\n"
+    payload = b""
+    if embedded_tar_files is not None:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for name, spec in embedded_tar_files.items():
+                if isinstance(spec, tuple):
+                    data, mode = spec
+                else:
+                    data, mode = spec, 0o644
+                info = tarfile.TarInfo(name=name)
+                info.size = len(data)
+                info.mode = mode
+                tf.addfile(info, io.BytesIO(data))
+        payload = buf.getvalue()
+    elif raw_trailing_payload is not None:
+        payload = raw_trailing_payload
+
+    dest.write_bytes(body.encode("utf-8") + payload)
+    os.chmod(dest, 0o755)
     return dest

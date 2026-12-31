@@ -168,7 +168,11 @@ def check_staged_apt_updates(
             if deb_path is None:
                 continue
             pkg.cached_deb_path = str(deb_path)
-            prev = store.get_latest_previous(pkg.name) if store is not None else None
+            prev = (
+                store.get_latest_previous(pkg.name, archive_format="deb")
+                if store is not None
+                else None
+            )
             report = inspect_archive(
                 deb_path,
                 previous_report=prev,

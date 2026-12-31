@@ -51,7 +51,7 @@ from doorscan.actions import (
 from doorscan.apt import UpgradablePackage
 from doorscan.binary import HIGH_ENTROPY_MIN_SIZE, HIGH_ENTROPY_THRESHOLD
 from doorscan.diff import diff_reports
-from doorscan.downloads import DownloadItem
+from doorscan.downloads import DownloadItem, format_non_deb_install_label
 from doorscan.flatpak import FlatpakAppAudit, is_flatpak_available
 from doorscan.inbox import (
     InboxFlaggedItem,
@@ -90,8 +90,12 @@ from doorscan.ui.workers import (
 from doorscan.watcher import default_watch_dirs
 
 ARCHIVE_FILE_FILTER = (
-    "Supported Packages (*.deb *.tar.gz *.tgz *.tar.xz *.txz *.tar.zst *.tzst *.tar.bz2 *.tar);;"
-    "Debian Packages (*.deb);;Tarballs (*.tar.gz *.tgz *.tar.xz *.txz *.tar.zst *.tzst *.tar);;All Files (*)"
+    "Supported Packages (*.deb *.AppImage *.appimage *.tar.gz *.tgz *.tar.xz *.txz *.tar.zst *.tzst *.tar.bz2 *.tar *.zip *.sh *.run);;"
+    "Debian Packages (*.deb);;"
+    "AppImages (*.AppImage *.appimage);;"
+    "Tarballs & Zip (*.tar.gz *.tgz *.tar.xz *.txz *.tar.zst *.tzst *.tar.bz2 *.tar *.zip);;"
+    "Shell & Installer Scripts (*.sh *.run);;"
+    "All Files (*)"
 )
 
 
@@ -982,7 +986,7 @@ class MainWindow(QMainWindow):
             rel = classify_install_relation(m.version, inst_ver)
             self.meta_installed.setText(format_install_status(rel, inst_ver))
         else:
-            self.meta_installed.setText("N/A (tarball archive)")
+            self.meta_installed.setText(format_non_deb_install_label(m.archive_format))
 
         # Electron .asar summary strip
         if report.asar_manifests:
@@ -1046,14 +1050,14 @@ class MainWindow(QMainWindow):
         disk_row = QHBoxLayout()
         disk_row.addWidget(QLabel("Disk Files:"))
         self.diff_old_edit = QLineEdit()
-        self.diff_old_edit.setPlaceholderText("Older archive (.deb / .tar.*)")
+        self.diff_old_edit.setPlaceholderText("Older archive (.deb / .AppImage / .tar.* / .zip / .sh / .run)")
         disk_row.addWidget(self.diff_old_edit, 1)
         old_browse = QPushButton("Browse…")
         old_browse.clicked.connect(lambda: self._pick_diff_file(self.diff_old_edit))
         disk_row.addWidget(old_browse)
 
         self.diff_new_edit = QLineEdit()
-        self.diff_new_edit.setPlaceholderText("Newer archive (.deb / .tar.*)")
+        self.diff_new_edit.setPlaceholderText("Newer archive (.deb / .AppImage / .tar.* / .zip / .sh / .run)")
         disk_row.addWidget(self.diff_new_edit, 1)
         new_browse = QPushButton("Browse…")
         new_browse.clicked.connect(lambda: self._pick_diff_file(self.diff_new_edit))

@@ -84,6 +84,17 @@ def guess_name_version_from_filename(path: Path, fmt: str) -> tuple[str, str]:
     return name, ver or "unknown"
 
 
+def format_non_deb_install_label(fmt: str) -> str:
+    """Return a clean human-readable Installed column label for non-.deb archives."""
+    labels = {
+        "appimage": "N/A (AppImage)",
+        "zip": "N/A (zip)",
+        "sh": "N/A (script)",
+        "run": "N/A (installer)",
+    }
+    return labels.get(fmt, "N/A (tarball)")
+
+
 def scan_download_directories(
     directories: list[Path] | None = None,
     *,
@@ -104,8 +115,10 @@ def scan_download_directories(
     installed_lower = {k.lower(): v for k, v in installed_map.items()}
 
     def _lookup_installed(pkg: str, ver: str, fmt: str) -> tuple[str, str, str]:
-        if fmt != "deb" or not pkg:
-            return "", "not_installed", "N/A (tarball)" if fmt != "deb" else "Not installed"
+        if fmt != "deb":
+            return "", "not_installed", format_non_deb_install_label(fmt)
+        if not pkg:
+            return "", "not_installed", "Not installed"
         inst_ver = installed_map.get(pkg) or installed_lower.get(pkg.lower()) or ""
         rel = classify_install_relation(ver, inst_ver)
         return inst_ver, rel, format_install_status(rel, inst_ver)
@@ -144,7 +157,7 @@ def scan_download_directories(
                 ver = str(matched["version"])
                 earlier = [
                     r for r in by_pkg.get(pkg_name, [])
-                    if int(r["id"]) < int(matched["id"])
+                    if int(r["id"]) < int(matched["id"]) and str(r.get("archive_format", "")) == fmt
                 ]
                 prev_ver = str(earlier[0]["version"]) if earlier else ""
                 inst_ver, inst_rel, inst_lbl = _lookup_installed(pkg_name, ver, fmt)
@@ -172,7 +185,10 @@ def scan_download_directories(
                 )
             else:
                 guess_name, guess_ver = guess_name_version_from_filename(resolved, fmt)
-                prior_rows = by_pkg.get(guess_name, [])
+                prior_rows = [
+                    r for r in by_pkg.get(guess_name, [])
+                    if str(r.get("archive_format", "")) == fmt
+                ]
                 prev_ver = str(prior_rows[0]["version"]) if prior_rows else ""
                 inst_ver, inst_rel, inst_lbl = _lookup_installed(guess_name, guess_ver, fmt)
                 items.append(

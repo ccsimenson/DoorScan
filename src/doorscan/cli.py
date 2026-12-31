@@ -64,7 +64,11 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
         prev = inspect_archive(args.diff_against, query_apt=not args.no_apt)
     else:
         initial = inspect_archive(target, query_apt=not args.no_apt)
-        prev = store.get_latest_previous(initial.metadata.name, exclude_sha256=initial.metadata.sha256)
+        prev = store.get_latest_previous(
+            initial.metadata.name,
+            exclude_sha256=initial.metadata.sha256,
+            archive_format=initial.metadata.archive_format,
+        )
         if prev is None:
             report = initial
         else:
@@ -187,7 +191,11 @@ def _cmd_apt_hook(args: argparse.Namespace) -> int:
         if not deb.is_file():
             continue
         initial = inspect_archive(deb, query_apt=not args.no_apt)
-        prev = store.get_latest_previous(initial.metadata.name, exclude_sha256=initial.metadata.sha256)
+        prev = store.get_latest_previous(
+            initial.metadata.name,
+            exclude_sha256=initial.metadata.sha256,
+            archive_format=initial.metadata.archive_format,
+        )
         report = (
             inspect_archive(deb, previous_report=prev, query_apt=not args.no_apt)
             if prev is not None
@@ -293,7 +301,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     # inspect
-    p_ins = sub.add_parser("inspect", help="Inspect a .deb or .tar.{gz,xz,zst} archive (read-only)")
+    p_ins = sub.add_parser(
+        "inspect",
+        help="Inspect a .deb, .AppImage, .tar.*, .zip, .sh, or .run archive (read-only)",
+    )
     p_ins.add_argument("archive", help="Path to archive file")
     p_ins.add_argument("--diff-against", help="Explicit previous archive path to diff against")
     p_ins.add_argument("--json", action="store_true", help="Output compact JSON report")

@@ -122,6 +122,33 @@ def quarantine_archive(path: Path | str, *, dest_dir: Path | None = None) -> Pat
     return dest
 
 
+_APT_LOCK_PATTERNS: tuple[str, ...] = (
+    "could not get lock",
+    "unable to acquire the dpkg frontend lock",
+    "is locked by another process",
+    "unable to lock directory",
+    "could not open lock file",
+)
+
+
+def classify_command_error(command: list[str], returncode: int, output: str, action: str) -> str:
+    """Map common pkexec and APT/dpkg failure states to clear, human-friendly messages."""
+    if returncode == 0:
+        return f"{action} succeeded."
+    is_pkexec = bool(command) and Path(command[0]).name == "pkexec"
+    if is_pkexec and returncode == 126:
+        return "Authentication cancelled by user."
+    if is_pkexec and returncode == 127:
+        return "Authorization failed or denied by PolicyKit."
+    lower_out = output.lower()
+    if any(pat in lower_out for pat in _APT_LOCK_PATTERNS):
+        return (
+            "APT/dpkg is currently busy (another package manager or unattended-upgrades "
+            "holds the lock). Wait a moment and retry."
+        )
+    return f"{action} exited with status {returncode}."
+
+
 def run_streaming_command(
     action: str,
     command: list[str],
@@ -168,12 +195,13 @@ def run_streaming_command(
         )
 
     ok = rc == 0
-    msg = f"{action} succeeded." if ok else f"{action} exited with status {rc}."
+    joined_output = "\n".join(collected)
+    msg = classify_command_error(command, rc, joined_output, action)
     return ActionResult(
         ok=ok,
         action=action,
         command=list(command),
         returncode=rc,
-        output="\n".join(collected),
+        output=joined_output,
         message=msg,
     )

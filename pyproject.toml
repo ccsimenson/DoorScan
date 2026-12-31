@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "doorscan"
 version = "0.1.0"
-description = "Trust-first Linux software auditor and update inspector for .deb, .tar.*, apt, and Electron .asar archives"
+description = "Trust-first Linux software auditor and KDE update manager for .deb, .AppImage, .tar.*, .zip, .sh/.run, APT, Flatpak, and Electron .asar packages"
 readme = "README.md"
 requires-python = ">=3.11"
 license = {text = "MIT"}

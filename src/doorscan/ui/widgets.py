@@ -419,7 +419,7 @@ class DiffTextView(QPlainTextEdit):
 
 
 class DropZone(QFrame):
-    """Drag-and-drop archive zone accepting .deb and .tar.{gz,xz,zst} packages."""
+    """Drag-and-drop archive zone accepting .deb, .AppImage, .tar.*, .zip, .sh, and .run packages."""
 
     file_dropped = pyqtSignal(str)
     open_requested = pyqtSignal()
@@ -434,7 +434,7 @@ class DropZone(QFrame):
         layout.setContentsMargins(14, 7, 14, 7)
         layout.setSpacing(10)
 
-        title = QLabel("Manual Scan: Drop a .deb or .tar.{gz,xz,zst} archive here")
+        title = QLabel("Manual Scan: Drop a .deb, .AppImage, .tar.*, .zip, .sh, or .run file here")
         title.setStyleSheet("font-weight: 600; font-size: 12px;")
         subtitle = QLabel("·  read-only, never extracts or runs scripts")
         subtitle.setObjectName("MutedLabel")

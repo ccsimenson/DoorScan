@@ -9,5 +9,5 @@ if command -v doorscan >/dev/null 2>&1; then
     exec doorscan apt-hook "$@"
 fi
 
-DOORSCAN_SRC="${DOORSCAN_SRC:-/home/corysimenson/Coding_Projects/DoorScan/src}"
+DOORSCAN_SRC="${DOORSCAN_SRC:-/usr/local/share/doorscan/src}"
 exec env PYTHONPATH="${DOORSCAN_SRC}" python3 -m doorscan apt-hook "$@"

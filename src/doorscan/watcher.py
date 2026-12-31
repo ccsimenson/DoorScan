@@ -10,6 +10,7 @@ from pathlib import Path
 import select
 import struct
 import subprocess
+import sys
 from typing import Callable
 
 from doorscan.inspector import inspect_archive, is_supported_archive
@@ -87,7 +88,11 @@ def audit_incoming_file(
         return None
     # Quick first inspection without diff to discover package name & sha256, or look up after inspect
     report = inspect_archive(path, query_apt=query_apt)
-    prev = store.get_latest_previous(report.metadata.name, exclude_sha256=report.metadata.sha256)
+    prev = store.get_latest_previous(
+        report.metadata.name,
+        exclude_sha256=report.metadata.sha256,
+        archive_format=report.metadata.archive_format,
+    )
     if prev is not None:
         report = inspect_archive(path, previous_report=prev, query_apt=query_apt)
     store.save_report(report)
@@ -176,12 +181,15 @@ def watch_directories(
     notify: bool = True,
     query_apt: bool = True,
     on_report: Callable[[AuditReport], None] | None = None,
+    on_error: Callable[[Path, Exception], None] | None = None,
     stop_check: Callable[[], bool] | None = None,
 ) -> None:
-    """Continuously watch directories for completed archives and audit them."""
+    """Continuously watch directories for completed archives and audit them resiliently."""
     existing = [d.expanduser() for d in directories if d.expanduser().is_dir()]
     if not existing:
         raise FileNotFoundError(f"None of the watch directories exist: {[str(d) for d in directories]}")
+
+    seen_fingerprints: dict[Path, tuple[int, int]] = {}
 
     with LinuxInotifyWatcher(existing) as watcher:
         while True:
@@ -190,6 +198,24 @@ def watch_directories(
             for candidate in watcher.poll_events(timeout=0.5):
                 if not should_audit_path(candidate):
                     continue
-                report = audit_incoming_file(candidate, store, notify=notify, query_apt=query_apt)
+                try:
+                    resolved = candidate.resolve()
+                    st = resolved.stat()
+                except OSError:
+                    continue
+                fingerprint = (st.st_mtime_ns, st.st_size)
+                if seen_fingerprints.get(resolved) == fingerprint:
+                    continue
+                if len(seen_fingerprints) >= 512:
+                    seen_fingerprints.pop(next(iter(seen_fingerprints)))
+                seen_fingerprints[resolved] = fingerprint
+                try:
+                    report = audit_incoming_file(resolved, store, notify=notify, query_apt=query_apt)
+                except Exception as exc:
+                    if on_error is not None:
+                        on_error(resolved, exc)
+                    else:
+                        print(f"[DoorScan] Failed to audit {resolved.name}: {exc}", file=sys.stderr, flush=True)
+                    continue
                 if report is not None and on_report is not None:
                     on_report(report)

@@ -4,7 +4,7 @@
 [Desktop Entry]
 Type=Service
 X-KDE-ServiceTypes=KonqPopupMenu/Plugin
-MimeType=application/vnd.debian.binary-package;application/x-compressed-tar;application/x-xz-compressed-tar;application/zstd;application/x-tar;application/x-bzip-compressed-tar;
+MimeType=application/vnd.debian.binary-package;application/vnd.appimage;application/x-iso9660-appimage;application/x-compressed-tar;application/x-xz-compressed-tar;application/zstd;application/x-tar;application/x-bzip-compressed-tar;application/zip;application/x-shellscript;
 Actions=scanWithDoorScan;
 X-KDE-Priority=TopLevel
 
