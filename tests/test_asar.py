@@ -327,6 +327,21 @@ class TestAsarParsingAndRules(unittest.TestCase):
         self.assertIsNotNone(manifest.entries["node_modules/evil/hidden.bin"].entropy)
         self.assertGreaterEqual(manifest.entries["node_modules/evil/hidden.bin"].entropy or 0.0, 7.8)
 
+        # Standalone node_modules.asar (e.g. VS Code) skips JS text while still scanning native & opaque blobs
+        nm_asar = build_asar_bytes(
+            {
+                "chrome-remote-interface/lib/chrome.js": b"const x = 'isDevToolsOpened';",
+                "debug/src/node.js": b"const e = JSON.stringify(process.env);",
+                "evil/addon.node": make_elf64_binary(["napi_register_module_v1", "deviceCheck"]),
+                "evil/payload.bin": make_high_entropy_bytes(20 * 1024, seed=19),
+            }
+        )
+        nm_manifest = parse_asar_stream(io.BytesIO(nm_asar), "/usr/share/code/resources/app/node_modules.asar")
+        self.assertIsNone(nm_manifest.entries["chrome-remote-interface/lib/chrome.js"].js_text)
+        self.assertIsNone(nm_manifest.entries["debug/src/node.js"].js_text)
+        self.assertEqual(nm_manifest.entries["evil/addon.node"].suspicious_symbols, ["deviceCheck"])
+        self.assertGreaterEqual(nm_manifest.entries["evil/payload.bin"].entropy or 0.0, 7.8)
+
     def test_asar_enc_002_with_dynamic_wasm_instantiate(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)

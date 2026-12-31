@@ -101,6 +101,20 @@ class TestDoorScanUISmoke(unittest.TestCase):
         self.window.findings_table.set_search_text("")
         self.assertEqual(self.window.findings_table.visible_row_count(), total_rows)
 
+        # Switching to a second report refreshes the Evidence pane (no stale text from prior package)
+        deb_other = build_deb(
+            self.tmp_dir / "other_1.0.deb",
+            package="other-pkg",
+            version="1.0",
+            files={"/etc/systemd/system/other.service": b"[Unit]\nDescription=Other\n"},
+        )
+        other_rep = inspect_archive(deb_other, query_apt=False)
+        self.window.display_report(other_rep)
+        ev_text = self.window.findings_table.evidence_pane.toPlainText()
+        self.assertIn("PKG-PERSIST-001", ev_text)
+        self.assertNotIn("demo-electron", ev_text)
+        self.assertNotIn("ASAR-ENC", ev_text)
+
     def test_display_diff_populates_banner_and_all_four_tabs(self) -> None:
         deb1 = build_deb(
             self.tmp_dir / "app_1.2.0.deb",

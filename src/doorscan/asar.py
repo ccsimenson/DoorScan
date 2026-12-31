@@ -275,22 +275,23 @@ def _flatten_asar_tree(
         )
 
 
-def _should_read_entry_bytes(entry: AsarEntry) -> int:
+def _should_read_entry_bytes(entry: AsarEntry, *, skip_js: bool = False) -> int:
     """Decide how many leading bytes of a packed ASAR entry to inspect (0 = skip)."""
     if entry.unpacked or entry.offset is None or entry.size <= 0:
         return 0
-    if entry.path == "package.json":
-        return min(entry.size, MAX_JS_TEXT_BYTES)
-    if entry.category == "entrypoint":
-        return min(entry.size, MAX_JS_TEXT_BYTES)
     if entry.category == "native":
         return min(entry.size, MAX_NATIVE_SCAN_BYTES)
-    if entry.category == "js":
-        # Skip third-party npm library JS inside node_modules/ (native .node & opaque blobs
-        # inside node_modules/ are still inspected by the branches above/below).
-        if entry.size <= MAX_JS_TEXT_BYTES and not _is_in_node_modules(entry.path):
-            return entry.size
-        return 0
+    if not skip_js:
+        if entry.path == "package.json":
+            return min(entry.size, MAX_JS_TEXT_BYTES)
+        if entry.category == "entrypoint":
+            return min(entry.size, MAX_JS_TEXT_BYTES)
+        if entry.category == "js":
+            # Skip third-party npm library JS inside node_modules/ (native .node & opaque blobs
+            # inside node_modules/ are still inspected by the branches above/below).
+            if entry.size <= MAX_JS_TEXT_BYTES and not _is_in_node_modules(entry.path):
+                return entry.size
+            return 0
     if not is_media_font_archive(entry.path) and entry.size >= HIGH_ENTROPY_MIN_SIZE:
         # Read up to 64 KB for entropy + magic header analysis on opaque/non-media blobs.
         if entry.category in ("opaque_blob", "other", "wasm"):
@@ -339,6 +340,7 @@ def parse_asar_stream(
     _flatten_asar_tree(header_obj, "", entries)
 
     # Walk packed entries sequentially by offset to read samples without seeking or extracting.
+    is_node_modules_asar = posixpath.basename(archive_path).lower() == "node_modules.asar"
     to_read: list[tuple[int, int, AsarEntry]] = []
     for entry in entries.values():
         if entry.unpacked:
@@ -348,7 +350,7 @@ def parse_asar_stream(
                 manifest.entries_with_integrity += 1
             else:
                 manifest.entries_without_integrity += 1
-        read_len = _should_read_entry_bytes(entry)
+        read_len = _should_read_entry_bytes(entry, skip_js=is_node_modules_asar)
         if read_len > 0 and entry.offset is not None:
             to_read.append((entry.offset, read_len, entry))
 

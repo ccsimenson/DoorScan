@@ -337,6 +337,7 @@ class FindingsTable(QWidget):
 
         if shown > 0:
             self.table.selectRow(0)
+            self._on_selection_changed()
         else:
             self.evidence_pane.clear()
 

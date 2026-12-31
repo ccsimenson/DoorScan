@@ -282,7 +282,7 @@ def evaluate_risk(report: AuditReport) -> AuditReport:
                 and not fe.has_benign_magic
                 and fe.entropy is not None
                 and fe.entropy >= HIGH_ENTROPY_THRESHOLD
-                and (is_opaque_blob_path(fe.path) or fe.in_resources or fe.in_asar_unpacked)
+                and is_opaque_blob_path(fe.path)
             ):
                 high_entropy_targets.append((fe.path, fe.entropy, fe.size))
             if fe.path.lower().endswith(".wasm") and (fe.in_resources or fe.in_asar_unpacked):

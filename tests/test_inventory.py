@@ -77,6 +77,23 @@ class TestInventory(unittest.TestCase):
             self.assertNotIn("PKG-SUID-002", ids_big)
             self.assertEqual(r_big.score, 35)
 
+    def test_license_rtf_and_wasm_in_resources_do_not_false_positive(self) -> None:
+        from doorscan.inventory import is_benign_resource_file
+        from tests.helpers import make_high_entropy_bytes
+
+        self.assertTrue(is_benign_resource_file("/usr/share/code/resources/app/LICENSE.rtf"))
+        self.assertTrue(is_benign_resource_file("/usr/share/code/resources/app/ThirdPartyNotices.txt"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = build_tarball(
+                Path(tmp) / "wasm-res-1.0.0.tar.gz",
+                {"opt/app/resources/vsda_bg.wasm": make_high_entropy_bytes(24 * 1024, seed=3)},
+            )
+            rep = inspect_archive(t, query_apt=False)
+            ids = {f.rule_id for f in rep.findings}
+            self.assertIn("ASAR-WASM-001", ids)
+            self.assertNotIn("ASAR-ENC-001", ids)
+
 
 if __name__ == "__main__":
     unittest.main()

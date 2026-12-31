@@ -93,6 +93,8 @@ def is_benign_resource_file(norm_path: str) -> bool:
     base = posixpath.basename(lower)
     if base in ("app-update.yml", "package-type", "elevate.exe"):
         return True
+    if base.startswith(("license", "licence", "thirdpartynotices", "notices", "readme")):
+        return True
     _, ext = os.path.splitext(base)
     return ext in BENIGN_RESOURCE_EXTS
 

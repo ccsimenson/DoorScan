@@ -43,7 +43,7 @@ def _is_high_entropy_opaque(entry: FileEntry) -> bool:
         and not entry.has_benign_magic
         and entry.entropy is not None
         and entry.entropy >= HIGH_ENTROPY_THRESHOLD
-        and (is_opaque_blob_path(entry.path) or entry.in_resources or entry.in_asar_unpacked)
+        and is_opaque_blob_path(entry.path)
     )
 
 
