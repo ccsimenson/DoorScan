@@ -10,6 +10,7 @@ from typing import Sequence
 
 from doorscan import __version__
 from doorscan.apt import check_staged_apt_updates
+from doorscan.downloads import scan_download_directories
 from doorscan.flatpak import check_flatpak_updates
 from doorscan.inspector import inspect_archive
 from doorscan.models import RepoClass, Severity
@@ -254,6 +255,28 @@ def _cmd_flatpak_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_downloads(args: argparse.Namespace) -> int:
+    store = HistoryStore(args.db)
+    dirs = [Path(d) for d in args.dir] if args.dir else None
+    items = scan_download_directories(dirs, store=store)
+    if args.json:
+        print(json.dumps([it.to_dict() for it in items], indent=2))
+        return 0
+    if not items:
+        print("No supported archives found in watched download folders.")
+        return 0
+    print(f"{'STATUS':<9}  {'RISK':<10}  {'INSTALLED':<28}  {'PACKAGE / VERSION':<28}  {'FILE'}")
+    print("-" * 114)
+    for it in items:
+        risk_txt = f"{it.risk_level}({it.score})" if it.risk_level else "—"
+        pkg_ver = f"{it.package_name} {it.version}".strip()
+        print(
+            f"{it.status.upper():<9}  {risk_txt:<10}  {it.install_label[:28]:<28}  "
+            f"{pkg_ver[:28]:<28}  {it.filename}"
+        )
+    return 0
+
+
 def _cmd_gui(args: argparse.Namespace) -> int:
     from doorscan.ui import launch_gui
 
@@ -343,6 +366,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_hook.add_argument("--no-apt", action="store_true", help="Skip apt-cache provenance lookup")
     p_hook.add_argument("--db", help="Override SQLite history database path")
     p_hook.set_defaults(func=_cmd_apt_hook)
+
+    # downloads
+    p_dl = sub.add_parser(
+        "downloads",
+        help="List archives in ~/Downloads and ~/Downloads/deb_files with audit and dpkg install status",
+    )
+    p_dl.add_argument("--dir", action="append", help="Directory to scan (repeatable)")
+    p_dl.add_argument("--json", action="store_true", help="Output JSON")
+    p_dl.add_argument("--db", help="Override SQLite history database path")
+    p_dl.set_defaults(func=_cmd_downloads)
 
     # gui
     p_gui = sub.add_parser("gui", help="Launch the native PyQt6 DoorScan desktop UI")

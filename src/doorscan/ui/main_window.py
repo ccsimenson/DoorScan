@@ -59,6 +59,11 @@ from doorscan.inbox import (
     InboxSnapshot,
 )
 from doorscan.models import AuditReport, Finding, RepoClass, Severity
+from doorscan.provenance import (
+    classify_install_relation,
+    format_install_status,
+    query_installed_deb_versions,
+)
 from doorscan.report import format_bytes, format_report_json
 from doorscan.risk import evaluate_risk
 from doorscan.store import HistoryStore
@@ -380,9 +385,9 @@ class MainWindow(QMainWindow):
         q_hdr.addWidget(self.inbox_queue_count_label)
         q_layout.addLayout(q_hdr)
 
-        self.inbox_queue_table = QTableWidget(0, 6)
+        self.inbox_queue_table = QTableWidget(0, 7)
         self.inbox_queue_table.setHorizontalHeaderLabels(
-            ["Source", "Package / File", "Version", "Status", "Summary", "Actions"]
+            ["Source", "Package / File", "Version", "Installed", "Status", "Summary", "Actions"]
         )
         self.inbox_queue_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.inbox_queue_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -391,9 +396,9 @@ class MainWindow(QMainWindow):
         self.inbox_queue_table.verticalHeader().setVisible(False)
         self.inbox_queue_table.cellDoubleClicked.connect(self._inspect_queue_row)
         qh = self.inbox_queue_table.horizontalHeader()
-        for col in (0, 3, 5):
+        for col in (0, 3, 4, 6):
             qh.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
-        for col in (1, 2, 4):
+        for col in (1, 2, 5):
             qh.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
         q_layout.addWidget(self.inbox_queue_table, 1)
         splitter.addWidget(queue_card)
@@ -514,6 +519,7 @@ class MainWindow(QMainWindow):
         self.meta_maintainer = QLabel("—")
         self.meta_provenance_detail = QLabel("—")
         self.meta_provenance_detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.meta_installed = QLabel("—")
 
         for row_idx, (lbl, val_w) in enumerate(
             [
@@ -521,6 +527,7 @@ class MainWindow(QMainWindow):
                 ("Size:", self.meta_size),
                 ("Maintainer:", self.meta_maintainer),
                 ("Provenance:", self.meta_provenance_detail),
+                ("Installed:", self.meta_installed),
             ]
         ):
             k = QLabel(lbl)
@@ -616,6 +623,22 @@ class MainWindow(QMainWindow):
             lay.addWidget(diff_btn)
         return box
 
+    @staticmethod
+    def _style_install_item(item: QTableWidgetItem, status: str) -> None:
+        item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        if status in ("installed_same", "installed"):
+            bg, fg, _ = severity_colors("LOW")
+            item.setBackground(QColor(bg))
+            item.setForeground(QColor(fg))
+        elif status == "upgrade":
+            bg, fg, _ = severity_colors("INFO")
+            item.setBackground(QColor(bg))
+            item.setForeground(QColor(fg))
+        elif status == "older":
+            bg, fg, _ = severity_colors("MEDIUM")
+            item.setBackground(QColor(bg))
+            item.setForeground(QColor(fg))
+
     def display_inbox_snapshot(self, snapshot: InboxSnapshot) -> None:
         """Populate all sections of the Inbox / Triage Dashboard (UI-thread safe)."""
         self.current_inbox = snapshot
@@ -707,6 +730,9 @@ class MainWindow(QMainWindow):
             name_item.setToolTip(qi.archive_path or qi.name)
             ver_item = QTableWidgetItem(qi.version_label)
 
+            inst_item = QTableWidgetItem(qi.install_label or "—")
+            self._style_install_item(inst_item, qi.install_status)
+
             if qi.status == "audited" and qi.risk_level:
                 st_text = f"Audited · {qi.risk_level} ({qi.score})"
                 bg, fg, _ = severity_colors(qi.risk_level)
@@ -724,12 +750,13 @@ class MainWindow(QMainWindow):
             self.inbox_queue_table.setItem(idx, 0, src_item)
             self.inbox_queue_table.setItem(idx, 1, name_item)
             self.inbox_queue_table.setItem(idx, 2, ver_item)
-            self.inbox_queue_table.setItem(idx, 3, st_item)
-            self.inbox_queue_table.setItem(idx, 4, sum_item)
+            self.inbox_queue_table.setItem(idx, 3, inst_item)
+            self.inbox_queue_table.setItem(idx, 4, st_item)
+            self.inbox_queue_table.setItem(idx, 5, sum_item)
             can_diff = qi.has_previous_version and (qi.history_id is not None or bool(qi.archive_path))
             self.inbox_queue_table.setCellWidget(
                 idx,
-                5,
+                6,
                 self._make_row_actions_widget(
                     on_inspect=lambda _chk=False, item=qi: self._inspect_queue_item(item),
                     on_diff=lambda _chk=False, item=qi: self._diff_queue_item(item),
@@ -882,6 +909,15 @@ class MainWindow(QMainWindow):
         elif p.notes:
             prov_parts.append(p.notes[0])
         self.meta_provenance_detail.setText("  |  ".join(prov_parts))
+        if m.archive_format == "deb":
+            inst_ver = p.installed_version
+            if not inst_ver:
+                inst_map = query_installed_deb_versions()
+                inst_ver = inst_map.get(m.name, "")
+            rel = classify_install_relation(m.version, inst_ver)
+            self.meta_installed.setText(format_install_status(rel, inst_ver))
+        else:
+            self.meta_installed.setText("N/A (tarball archive)")
 
         # Electron .asar summary strip
         if report.asar_manifests:
@@ -1551,9 +1587,9 @@ class MainWindow(QMainWindow):
         bar.addWidget(self.dl_summary_label)
         layout.addLayout(bar)
 
-        self.downloads_table = QTableWidget(0, 8)
+        self.downloads_table = QTableWidget(0, 9)
         self.downloads_table.setHorizontalHeaderLabels(
-            ["Status", "Risk", "Score", "File", "Package / Version", "Size", "Diff Status", "Modified"]
+            ["Status", "Risk", "Score", "Installed", "File", "Package / Version", "Size", "Diff Status", "Modified"]
         )
         self.downloads_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.downloads_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -1565,9 +1601,9 @@ class MainWindow(QMainWindow):
         self.downloads_table.itemSelectionChanged.connect(self._on_download_selection_changed)
         self.downloads_table.cellDoubleClicked.connect(lambda _r, _c: self._inspect_selected_download())
         dh = self.downloads_table.horizontalHeader()
-        for col in (0, 1, 2, 5):
+        for col in (0, 1, 2, 3, 6):
             dh.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
-        for col in (3, 4, 6, 7):
+        for col in (4, 5, 7, 8):
             dh.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
         layout.addWidget(self.downloads_table, 1)
 
@@ -1600,7 +1636,15 @@ class MainWindow(QMainWindow):
             if not needle
             or needle
             in " ".join(
-                [it.filename, it.package_name, it.version, it.status, it.risk_level, it.directory]
+                [
+                    it.filename,
+                    it.package_name,
+                    it.version,
+                    it.status,
+                    it.risk_level,
+                    it.install_label,
+                    it.directory,
+                ]
             ).lower()
         ]
         self.downloads_table.setRowCount(len(filtered))
@@ -1623,6 +1667,9 @@ class MainWindow(QMainWindow):
             score_item = QTableWidgetItem(str(it.score) if it.score is not None else "—")
             score_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
+            inst_item = QTableWidgetItem(it.install_label)
+            self._style_install_item(inst_item, it.install_status)
+
             file_item = QTableWidgetItem(it.filename)
             file_item.setToolTip(it.path)
 
@@ -1643,11 +1690,12 @@ class MainWindow(QMainWindow):
             self.downloads_table.setItem(idx, 0, st_item)
             self.downloads_table.setItem(idx, 1, risk_item)
             self.downloads_table.setItem(idx, 2, score_item)
-            self.downloads_table.setItem(idx, 3, file_item)
-            self.downloads_table.setItem(idx, 4, pkg_item)
-            self.downloads_table.setItem(idx, 5, size_item)
-            self.downloads_table.setItem(idx, 6, diff_item)
-            self.downloads_table.setItem(idx, 7, mod_item)
+            self.downloads_table.setItem(idx, 3, inst_item)
+            self.downloads_table.setItem(idx, 4, file_item)
+            self.downloads_table.setItem(idx, 5, pkg_item)
+            self.downloads_table.setItem(idx, 6, size_item)
+            self.downloads_table.setItem(idx, 7, diff_item)
+            self.downloads_table.setItem(idx, 8, mod_item)
 
         self._on_download_selection_changed()
 

@@ -98,6 +98,8 @@ class InboxQueueItem:
     history_id: int | None = None
     has_previous_version: bool = False
     package_name: str = ""
+    install_status: str = ""
+    install_label: str = ""
     apt_package: UpgradablePackage | None = None
     download_item: DownloadItem | None = None
 
@@ -203,6 +205,8 @@ def build_inbox_snapshot(
                 history_id=dl.history_id,
                 has_previous_version=dl.has_previous_version,
                 package_name=dl.package_name,
+                install_status=dl.install_status,
+                install_label=dl.install_label,
                 download_item=dl,
             )
         )
@@ -254,6 +258,8 @@ def build_inbox_snapshot(
                     history_id=hid,
                     has_previous_version=has_prev,
                     package_name=pkg.name,
+                    install_status="upgrade",
+                    install_label=f"Upgrade (installed {pkg.current_version})",
                     apt_package=pkg,
                 )
             )
@@ -291,6 +297,8 @@ def build_inbox_snapshot(
                     history_id=None,
                     has_previous_version=has_prev,
                     package_name=pkg.name,
+                    install_status="upgrade",
+                    install_label=f"Upgrade (installed {pkg.current_version})",
                     apt_package=pkg,
                 )
             )

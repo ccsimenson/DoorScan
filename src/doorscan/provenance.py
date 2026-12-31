@@ -233,6 +233,93 @@ def _match_source_entry(repo_uri: str, sources: list[AptSourceEntry]) -> AptSour
     return None
 
 
+def query_installed_deb_versions() -> dict[str, str]:
+    """Return {package_name: installed_version} for all installed dpkg packages (~15ms, read-only)."""
+    try:
+        proc = subprocess.run(
+            ["dpkg-query", "-W", "-f=${Package}\t${Status}\t${Version}\n"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+            env={**os.environ, "LC_ALL": "C"},
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if proc.returncode != 0:
+        return {}
+    return parse_dpkg_installed_tsv(proc.stdout)
+
+
+def parse_dpkg_installed_tsv(output: str) -> dict[str, str]:
+    """Parse `dpkg-query -W -f=${Package}\\t${Status}\\t${Version}\\n` stdout."""
+    installed: dict[str, str] = {}
+    for raw in output.splitlines():
+        if not raw.strip():
+            continue
+        parts = raw.split("\t")
+        if len(parts) < 3:
+            continue
+        pkg, status, ver = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        if "install ok installed" in status and pkg and ver:
+            installed[pkg] = ver
+    return installed
+
+
+def classify_install_relation(archive_version: str, installed_version: str) -> str:
+    """Compare a .deb version against the currently installed version via `dpkg --compare-versions`.
+
+    Returns one of: 'not_installed', 'installed_same', 'upgrade', 'older', 'installed'.
+    """
+    if not installed_version:
+        return "not_installed"
+    if not archive_version or archive_version == "unknown":
+        return "installed"
+    if archive_version == installed_version:
+        return "installed_same"
+    try:
+        gt = subprocess.run(
+            ["dpkg", "--compare-versions", archive_version, "gt", installed_version],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        if gt.returncode == 0:
+            return "upgrade"
+        lt = subprocess.run(
+            ["dpkg", "--compare-versions", archive_version, "lt", installed_version],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        if lt.returncode == 0:
+            return "older"
+        eq = subprocess.run(
+            ["dpkg", "--compare-versions", archive_version, "eq", installed_version],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        if eq.returncode == 0:
+            return "installed_same"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "installed"
+
+
+def format_install_status(relation: str, installed_version: str = "") -> str:
+    """Human-readable label for a package's local dpkg install state."""
+    if relation == "installed_same":
+        return "Installed (same)"
+    if relation == "upgrade":
+        return f"Upgrade (installed {installed_version})" if installed_version else "Upgrade"
+    if relation == "older":
+        return f"Older (installed {installed_version})" if installed_version else "Older"
+    if relation == "installed":
+        return f"Installed ({installed_version})" if installed_version else "Installed"
+    return "Not installed"
+
+
 def resolve_provenance(
     package_name: str,
     archive_format: str = "deb",

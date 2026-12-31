@@ -163,6 +163,37 @@ class TestDownloadsScanner(unittest.TestCase):
             with self.subTest(filename=filename):
                 self.assertEqual(guess_name_version_from_filename(Path(filename), "deb"), expected)
 
+    def test_dpkg_installed_status_classification_in_downloads(self) -> None:
+        from doorscan.provenance import classify_install_relation, parse_dpkg_installed_tsv
+
+        parsed = parse_dpkg_installed_tsv(
+            "myapp\tinstall ok installed\t1.0.0\n"
+            "removedpkg\tdeinstall ok config-files\t2.0.0\n"
+        )
+        self.assertEqual(parsed, {"myapp": "1.0.0"})
+        self.assertEqual(classify_install_relation("1.0.0", "1.0.0"), "installed_same")
+        self.assertEqual(classify_install_relation("1.1.0", "1.0.0"), "upgrade")
+        self.assertEqual(classify_install_relation("0.9.0", "1.0.0"), "older")
+        self.assertEqual(classify_install_relation("1.0.0", ""), "not_installed")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            dl = d / "Downloads"
+            dl.mkdir()
+            build_deb(dl / "myapp_1.0.0_amd64.deb", package="myapp", version="1.0.0", files={"/usr/share/m/a": b"1"})
+            build_deb(dl / "myapp_1.1.0_amd64.deb", package="myapp", version="1.1.0", files={"/usr/share/m/a": b"2"})
+            build_deb(dl / "other_2.0.0_amd64.deb", package="other", version="2.0.0", files={"/usr/share/o/a": b"3"})
+
+            items = scan_download_directories(
+                [dl],
+                store=None,
+                installed_map={"myapp": "1.0.0", "other": "3.0.0"},
+            )
+            by_name = {it.filename: it for it in items}
+            self.assertEqual(by_name["myapp_1.0.0_amd64.deb"].install_status, "installed_same")
+            self.assertEqual(by_name["myapp_1.1.0_amd64.deb"].install_status, "upgrade")
+            self.assertEqual(by_name["other_2.0.0_amd64.deb"].install_status, "older")
+
 
 if __name__ == "__main__":
     unittest.main()

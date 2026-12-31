@@ -231,11 +231,19 @@ class TestDoorScanUISmoke(unittest.TestCase):
             files={"/usr/share/audpkg/x.txt": b"v2"},
         )
 
-        items = scan_download_directories([self.dl_dir], store=store)
+        items = scan_download_directories(
+            [self.dl_dir],
+            store=store,
+            installed_map={"audpkg": "1.0.0"},
+        )
         self.window.display_downloads(items)
         self.assertEqual(self.window.downloads_table.rowCount(), 2)
+        self.assertEqual(self.window.downloads_table.columnCount(), 9)
         self.assertTrue(self.window.dl_scan_all_btn.isEnabled())
         self.assertIn("1 new, 1 audited", self.window.dl_summary_label.text())
+        install_labels = {self.window.downloads_table.item(r, 3).text() for r in range(2)}
+        self.assertIn("Installed (same)", install_labels)
+        self.assertIn("Upgrade (installed 1.0.0)", install_labels)
 
         # Search filter works
         self.window.dl_search.setText("1.1.0")

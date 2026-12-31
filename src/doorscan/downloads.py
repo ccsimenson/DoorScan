@@ -9,6 +9,11 @@ import re
 from typing import Any
 
 from doorscan.inspector import compute_sha256, detect_archive_format, infer_tarball_name_version
+from doorscan.provenance import (
+    classify_install_relation,
+    format_install_status,
+    query_installed_deb_versions,
+)
 from doorscan.store import HistoryStore
 from doorscan.watcher import default_watch_dirs, should_audit_path
 
@@ -41,6 +46,9 @@ class DownloadItem:
     score: int | None = None
     has_previous_version: bool = False
     previous_version: str = ""
+    installed_version: str = ""
+    install_status: str = "not_installed"  # not_installed, installed_same, upgrade, older, installed
+    install_label: str = "Not installed"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -80,14 +88,27 @@ def scan_download_directories(
     directories: list[Path] | None = None,
     *,
     store: HistoryStore | None = None,
+    installed_map: dict[str, str] | None = None,
+    query_installed: bool = True,
 ) -> list[DownloadItem]:
-    """Scan watch directories for completed .deb/.tar.* archives and cross-check HistoryStore."""
+    """Scan watch directories for completed .deb/.tar.* archives and cross-check HistoryStore + dpkg."""
     watch_dirs = directories if directories is not None else default_watch_dirs()
     history_rows = store.list_history(limit=2000) if store is not None else []
     by_sha: dict[str, dict[str, Any]] = {str(r["sha256"]): r for r in history_rows}
     by_pkg: dict[str, list[dict[str, Any]]] = {}
     for r in history_rows:
         by_pkg.setdefault(str(r["package_name"]), []).append(r)
+
+    if installed_map is None:
+        installed_map = query_installed_deb_versions() if query_installed else {}
+    installed_lower = {k.lower(): v for k, v in installed_map.items()}
+
+    def _lookup_installed(pkg: str, ver: str, fmt: str) -> tuple[str, str, str]:
+        if fmt != "deb" or not pkg:
+            return "", "not_installed", "N/A (tarball)" if fmt != "deb" else "Not installed"
+        inst_ver = installed_map.get(pkg) or installed_lower.get(pkg.lower()) or ""
+        rel = classify_install_relation(ver, inst_ver)
+        return inst_ver, rel, format_install_status(rel, inst_ver)
 
     items: list[DownloadItem] = []
     seen_paths: set[Path] = set()
@@ -126,6 +147,7 @@ def scan_download_directories(
                     if int(r["id"]) < int(matched["id"])
                 ]
                 prev_ver = str(earlier[0]["version"]) if earlier else ""
+                inst_ver, inst_rel, inst_lbl = _lookup_installed(pkg_name, ver, fmt)
                 items.append(
                     DownloadItem(
                         path=str(resolved),
@@ -143,12 +165,16 @@ def scan_download_directories(
                         score=int(matched["score"]),
                         has_previous_version=bool(earlier),
                         previous_version=prev_ver,
+                        installed_version=inst_ver,
+                        install_status=inst_rel,
+                        install_label=inst_lbl,
                     )
                 )
             else:
                 guess_name, guess_ver = guess_name_version_from_filename(resolved, fmt)
                 prior_rows = by_pkg.get(guess_name, [])
                 prev_ver = str(prior_rows[0]["version"]) if prior_rows else ""
+                inst_ver, inst_rel, inst_lbl = _lookup_installed(guess_name, guess_ver, fmt)
                 items.append(
                     DownloadItem(
                         path=str(resolved),
@@ -163,6 +189,9 @@ def scan_download_directories(
                         version=guess_ver,
                         has_previous_version=bool(prior_rows),
                         previous_version=prev_ver,
+                        installed_version=inst_ver,
+                        install_status=inst_rel,
+                        install_label=inst_lbl,
                     )
                 )
 
