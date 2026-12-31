@@ -184,6 +184,8 @@ def build_inbox_snapshot(
 
     for dl in downloads:
         reason = _reason_for_history_id(dl.history_id) if dl.status == "audited" else ""
+        dl_decision = str((by_sha.get(dl.sha256) or {}).get("decision") or "").lower()
+
         if dl.status == "audited":
             summary = reason or (f"Diff vs {dl.previous_version}" if dl.has_previous_version else "Audited")
         else:
@@ -193,26 +195,35 @@ def build_inbox_snapshot(
                 else "New / unscanned archive"
             )
         ver_lbl = dl.version or "unknown"
-        queue_items.append(
-            InboxQueueItem(
-                kind="download",
-                source_label="Downloads",
-                name=dl.filename,
-                version_label=ver_lbl,
-                status=dl.status,
-                risk_level=dl.risk_level,
-                score=dl.score,
-                summary=summary,
-                archive_path=dl.path,
-                history_id=dl.history_id,
-                has_previous_version=dl.has_previous_version,
-                package_name=dl.package_name,
-                install_status=dl.install_status,
-                install_label=dl.install_label,
-                download_item=dl,
-            )
+
+        # Keep the Inbox Waiting Queue focused on actionable items:
+        # include all unscanned archives, plus audited downloads that are NOT already
+        # installed/obsolete and NOT yet triaged (reviewed/approved/rejected).
+        is_actionable_download = dl.status == "new" or (
+            dl_decision not in TRIAGED_DECISIONS
+            and dl.install_status not in ("installed_same", "older")
         )
-        dl_decision = str((by_sha.get(dl.sha256) or {}).get("decision") or "").lower()
+        if is_actionable_download:
+            queue_items.append(
+                InboxQueueItem(
+                    kind="download",
+                    source_label="Downloads",
+                    name=dl.filename,
+                    version_label=ver_lbl,
+                    status=dl.status,
+                    risk_level=dl.risk_level,
+                    score=dl.score,
+                    summary=summary,
+                    archive_path=dl.path,
+                    history_id=dl.history_id,
+                    has_previous_version=dl.has_previous_version,
+                    package_name=dl.package_name,
+                    install_status=dl.install_status,
+                    install_label=dl.install_label,
+                    download_item=dl,
+                )
+            )
+
         if (
             dl.status == "audited"
             and dl.risk_level in (Severity.HIGH.value, Severity.CRITICAL.value)

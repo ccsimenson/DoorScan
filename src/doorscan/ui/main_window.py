@@ -748,9 +748,12 @@ class MainWindow(QMainWindow):
             )
             self.inbox_flagged_table.setRowHeight(idx, 32)
 
-        # 3. Unified waiting queue
+        # 3. Unified waiting queue (actionable items only; full archive list lives in Downloads tab)
         q_cnt = len(snapshot.queue_items)
-        self.inbox_queue_count_label.setText(f"{q_cnt} item{'s' if q_cnt != 1 else ''} waiting")
+        if q_cnt == 0:
+            self.inbox_queue_count_label.setText("0 waiting — all caught up (see Downloads tab for archived files)")
+        else:
+            self.inbox_queue_count_label.setText(f"{q_cnt} actionable item{'s' if q_cnt != 1 else ''} waiting")
         self.inbox_queue_table.setRowCount(q_cnt)
         for idx, qi in enumerate(snapshot.queue_items):
             src_item = QTableWidgetItem(qi.source_label)

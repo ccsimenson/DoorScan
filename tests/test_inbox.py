@@ -119,7 +119,7 @@ class TestInboxSnapshot(unittest.TestCase):
             # Recent items populated from history.db
             self.assertEqual(len(snap.recent_items), 2)
 
-            # Marking a flagged SHA-256 as "reviewed" clears it from Flagged inbox
+            # Marking a flagged SHA-256 as "reviewed" clears it from both Flagged and Waiting Queue
             store.set_decision(r_crit.metadata.sha256, "reviewed")
             store.set_decision(r_hist.metadata.sha256, "reviewed")
             with (
@@ -129,6 +129,26 @@ class TestInboxSnapshot(unittest.TestCase):
             ):
                 snap_clear = build_inbox_snapshot(store, download_dirs=[dl], query_apt=True, query_watcher=True)
             self.assertEqual(snap_clear.flagged_items, [])
+            # Only the unscanned `fresh` download remains in Waiting Queue (reviewed `risky` is cleared)
+            self.assertEqual([qi.name for qi in snap_clear.queue_items], [deb_new.name])
+
+            # Audited downloads that are already Installed (same) or Older also stay out of Waiting Queue
+            deb_inst = build_deb(
+                dl / "alreadyinst_1.0.0_amd64.deb",
+                package="alreadyinst",
+                version="1.0.0",
+                files={"/usr/share/alreadyinst/a.txt": b"ok"},
+            )
+            r_inst = inspect_archive(deb_inst, query_apt=False)
+            store.save_report(r_inst)
+            with (
+                mock.patch("doorscan.inbox.list_upgradable_packages", return_value=[]),
+                mock.patch("doorscan.inbox.find_cached_debs", return_value={}),
+                mock.patch("doorscan.inbox.query_watcher_state", return_value="active"),
+                mock.patch("doorscan.downloads.query_installed_deb_versions", return_value={"alreadyinst": "1.0.0"}),
+            ):
+                snap_inst = build_inbox_snapshot(store, download_dirs=[dl], query_apt=True, query_watcher=True)
+            self.assertNotIn(deb_inst.name, [qi.name for qi in snap_inst.queue_items])
 
             # A NEW version (different SHA-256) with a new risky change still flags immediately
             deb_crit_v2 = build_deb(
