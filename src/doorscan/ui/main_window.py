@@ -331,16 +331,25 @@ class MainWindow(QMainWindow):
         # 3. Flagged items pinned first (HIGH / CRITICAL)
         self.inbox_flagged_card = QFrame()
         self.inbox_flagged_card.setObjectName("FlaggedCard")
+        self.inbox_flagged_card.setProperty("allClear", True)
         fl_layout = QVBoxLayout(self.inbox_flagged_card)
         fl_layout.setContentsMargins(12, 10, 12, 10)
         fl_layout.setSpacing(6)
 
         fl_hdr_row = QHBoxLayout()
-        self.inbox_flagged_header = QLabel("Flagged — Requires Attention (HIGH / CRITICAL)")
-        self.inbox_flagged_header.setStyleSheet("font-weight: 700; font-size: 13px; color: #981b2d;")
+        self.inbox_flagged_header = QLabel("All clear — no unreviewed HIGH / CRITICAL items")
+        self.inbox_flagged_header.setStyleSheet("font-weight: 700; font-size: 13px; color: #135e36;")
         fl_hdr_row.addWidget(self.inbox_flagged_header)
         fl_hdr_row.addStretch(1)
-        self.inbox_flagged_clear_label = QLabel("No HIGH or CRITICAL items flagged.")
+        self.inbox_mark_all_reviewed_btn = QPushButton("Mark All Reviewed")
+        self.inbox_mark_all_reviewed_btn.setToolTip(
+            "Acknowledge all currently listed baselines so they stop showing as red alerts "
+            "(future versions with a new SHA-256 will still alert)."
+        )
+        self.inbox_mark_all_reviewed_btn.setVisible(False)
+        self.inbox_mark_all_reviewed_btn.clicked.connect(self._mark_all_flagged_reviewed)
+        fl_hdr_row.addWidget(self.inbox_mark_all_reviewed_btn)
+        self.inbox_flagged_clear_label = QLabel("You're caught up.")
         self.inbox_flagged_clear_label.setObjectName("MutedLabel")
         fl_hdr_row.addWidget(self.inbox_flagged_clear_label)
         fl_layout.addLayout(fl_hdr_row)
@@ -497,6 +506,12 @@ class MainWindow(QMainWindow):
         self.approve_install_btn.clicked.connect(self._approve_install_current_report)
         top_row.addWidget(self.approve_install_btn)
 
+        self.mark_reviewed_btn = QPushButton("Mark Reviewed")
+        self.mark_reviewed_btn.setToolTip("Acknowledge this exact version so it no longer flags as red in your Inbox")
+        self.mark_reviewed_btn.setEnabled(False)
+        self.mark_reviewed_btn.clicked.connect(self._mark_current_report_reviewed)
+        top_row.addWidget(self.mark_reviewed_btn)
+
         self.reject_btn = QPushButton("Reject / Quarantine…")
         self.reject_btn.setObjectName("DangerButton")
         self.reject_btn.setEnabled(False)
@@ -603,6 +618,7 @@ class MainWindow(QMainWindow):
         on_inspect: Any,
         on_diff: Any | None = None,
         diff_enabled: bool = False,
+        on_dismiss: Any | None = None,
         inspect_label: str = "Inspect",
     ) -> QWidget:
         box = QWidget()
@@ -621,6 +637,13 @@ class MainWindow(QMainWindow):
             diff_btn.setStyleSheet("padding: 2px 8px; font-size: 11px;")
             diff_btn.clicked.connect(on_diff)
             lay.addWidget(diff_btn)
+
+        if on_dismiss is not None:
+            dis_btn = QPushButton("Mark Reviewed")
+            dis_btn.setStyleSheet("padding: 2px 8px; font-size: 11px;")
+            dis_btn.setToolTip("Acknowledge this exact version so it leaves the red Flagged box")
+            dis_btn.clicked.connect(on_dismiss)
+            lay.addWidget(dis_btn)
         return box
 
     @staticmethod
@@ -677,8 +700,12 @@ class MainWindow(QMainWindow):
         self.inbox_flagged_table.setRowCount(f_cnt)
         self.inbox_flagged_table.setVisible(f_cnt > 0)
         self.inbox_flagged_clear_label.setVisible(f_cnt == 0)
+        self.inbox_mark_all_reviewed_btn.setVisible(f_cnt > 0)
+        self.inbox_flagged_card.setProperty("allClear", f_cnt == 0)
+        self.inbox_flagged_card.style().unpolish(self.inbox_flagged_card)
+        self.inbox_flagged_card.style().polish(self.inbox_flagged_card)
         if f_cnt > 0:
-            self.inbox_flagged_header.setText(f"Flagged — Requires Attention ({f_cnt} HIGH / CRITICAL)")
+            self.inbox_flagged_header.setText(f"Flagged — Requires Attention ({f_cnt} unreviewed)")
             self.inbox_flagged_header.setStyleSheet("font-weight: 700; font-size: 13px; color: #981b2d;")
             visible_rows = min(f_cnt, 5)
             hdr_h = max(self.inbox_flagged_table.horizontalHeader().height(), 28)
@@ -686,7 +713,7 @@ class MainWindow(QMainWindow):
             self.inbox_flagged_table.setMinimumHeight(fit_h)
             self.inbox_flagged_table.setMaximumHeight(fit_h)
         else:
-            self.inbox_flagged_header.setText("Flagged Items")
+            self.inbox_flagged_header.setText("All clear — 0 unreviewed HIGH / CRITICAL items")
             self.inbox_flagged_header.setStyleSheet("font-weight: 700; font-size: 13px; color: #135e36;")
             self.inbox_flagged_table.setMinimumHeight(0)
             self.inbox_flagged_table.setMaximumHeight(0)
@@ -715,6 +742,7 @@ class MainWindow(QMainWindow):
                     on_inspect=lambda _chk=False, item=fl: self._inspect_flagged_item(item),
                     on_diff=lambda _chk=False, item=fl: self._diff_flagged_item(item),
                     diff_enabled=fl.has_previous_version and fl.history_id is not None,
+                    on_dismiss=lambda _chk=False, item=fl: self.mark_sha_reviewed(item.sha256, item.package_name),
                 ),
             )
             self.inbox_flagged_table.setRowHeight(idx, 32)
@@ -811,6 +839,38 @@ class MainWindow(QMainWindow):
         if fl.history_id is not None:
             self.compare_history_entry_with_previous(fl.history_id, fl.package_name)
 
+    def mark_sha_reviewed(self, sha256: str, label: str = "") -> None:
+        """Mark an exact SHA-256 baseline as 'reviewed' so it clears from the red Flagged box."""
+        if not sha256:
+            return
+        self.store.set_decision(sha256, "reviewed")
+        if self.current_report and self.current_report.metadata.sha256 == sha256:
+            self.decision_badge.set_decision("reviewed")
+        self.refresh_history()
+        self.refresh_inbox()
+        if label:
+            self.status_label.setText(f"Marked '{label}' as reviewed (cleared from Flagged inbox).")
+
+    def _mark_current_report_reviewed(self) -> None:
+        if self.current_report is None:
+            return
+        m = self.current_report.metadata
+        self.mark_sha_reviewed(m.sha256, f"{m.name} {m.version}")
+
+    def _mark_all_flagged_reviewed(self) -> None:
+        if self.current_inbox is None or not self.current_inbox.flagged_items:
+            return
+        count = 0
+        for fl in self.current_inbox.flagged_items:
+            if fl.sha256:
+                self.store.set_decision(fl.sha256, "reviewed")
+                count += 1
+        self.refresh_history()
+        self.refresh_inbox()
+        self.status_label.setText(
+            f"Marked {count} flagged baseline{'s' if count != 1 else ''} as reviewed — Inbox is clear."
+        )
+
     def _inspect_queue_row(self, row: int, _col: int = 0) -> None:
         item = self.inbox_queue_table.item(row, 0)
         qi = item.data(Qt.ItemDataRole.UserRole) if item else None
@@ -887,6 +947,7 @@ class MainWindow(QMainWindow):
         file_on_disk = bool(m.archive_path) and Path(m.archive_path).is_file()
         self.rescan_report_btn.setEnabled(file_on_disk)
         self.approve_install_btn.setEnabled(m.archive_format == "deb" and file_on_disk)
+        self.mark_reviewed_btn.setEnabled(bool(m.sha256))
         self.reject_btn.setEnabled(True)
         self.export_json_btn.setEnabled(True)
 

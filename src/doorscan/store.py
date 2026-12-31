@@ -12,7 +12,8 @@ import zlib
 
 from doorscan.models import AuditReport
 
-VALID_DECISIONS: frozenset[str] = frozenset({"", "approved", "rejected", "held"})
+VALID_DECISIONS: frozenset[str] = frozenset({"", "approved", "rejected", "held", "reviewed"})
+TRIAGED_DECISIONS: frozenset[str] = frozenset({"approved", "rejected", "reviewed"})
 
 
 def _encode_report_payload(report: AuditReport) -> bytes:

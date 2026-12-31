@@ -9,7 +9,7 @@ import subprocess
 from doorscan.apt import UpgradablePackage, find_cached_debs, list_upgradable_packages
 from doorscan.downloads import DownloadItem, scan_download_directories
 from doorscan.models import AuditReport, RepoClass, Severity
-from doorscan.store import HistoryStore
+from doorscan.store import HistoryStore, TRIAGED_DECISIONS
 
 _PLAIN_REASON_TEMPLATES: dict[str, str] = {
     "ASAR-ENC-002": "Encrypted high-entropy blob paired with JS decryption/WASM loader",
@@ -162,8 +162,10 @@ def build_inbox_snapshot(
 
     history_rows = store.list_history(limit=200)
     by_pkg: dict[str, list[dict]] = {}
+    by_sha: dict[str, dict] = {}
     for r in history_rows:
         by_pkg.setdefault(str(r["package_name"]), []).append(r)
+        by_sha[str(r["sha256"])] = r
 
     report_cache: dict[int, AuditReport | None] = {}
 
@@ -210,7 +212,12 @@ def build_inbox_snapshot(
                 download_item=dl,
             )
         )
-        if dl.status == "audited" and dl.risk_level in (Severity.HIGH.value, Severity.CRITICAL.value):
+        dl_decision = str((by_sha.get(dl.sha256) or {}).get("decision") or "").lower()
+        if (
+            dl.status == "audited"
+            and dl.risk_level in (Severity.HIGH.value, Severity.CRITICAL.value)
+            and dl_decision not in TRIAGED_DECISIONS
+        ):
             flagged_seen_sha.add(dl.sha256)
             flagged_items.append(
                 InboxFlaggedItem(
@@ -263,7 +270,11 @@ def build_inbox_snapshot(
                     apt_package=pkg,
                 )
             )
-            if risk in (Severity.HIGH.value, Severity.CRITICAL.value):
+            apt_decision = str(matched_row.get("decision") or "").lower()
+            if (
+                risk in (Severity.HIGH.value, Severity.CRITICAL.value)
+                and apt_decision not in TRIAGED_DECISIONS
+            ):
                 sha = str(matched_row["sha256"])
                 if sha not in flagged_seen_sha:
                     flagged_seen_sha.add(sha)
@@ -303,11 +314,13 @@ def build_inbox_snapshot(
                 )
             )
 
-    # 2. Pin any HIGH / CRITICAL entries from recent history (deduplicated by latest per package + sha)
+    # 2. Pin any untriaged HIGH / CRITICAL entries from recent history (deduplicated by latest per package + sha)
     flagged_pkgs_seen: set[str] = {it.package_name for it in flagged_items}
     for row in history_rows:
         risk = str(row["risk_level"])
         if risk not in (Severity.HIGH.value, Severity.CRITICAL.value):
+            continue
+        if str(row.get("decision") or "").lower() in TRIAGED_DECISIONS:
             continue
         sha = str(row["sha256"])
         pkg_name = str(row["package_name"])

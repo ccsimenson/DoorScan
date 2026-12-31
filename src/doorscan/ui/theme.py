@@ -36,6 +36,7 @@ _PROVENANCE_COLORS_LIGHT: dict[str, tuple[str, str, str]] = {
 
 _DECISION_COLORS_LIGHT: dict[str, tuple[str, str, str]] = {
     "approved": ("#e5f7ed", "#135e36", "#259659"),
+    "reviewed": ("#e8f1ff", "#1e3a5f", "#6b9bd2"),
     "rejected": ("#fde4e8", "#981b2d", "#dc3545"),
     "held": ("#fef8dc", "#7c5800", "#d49b0a"),
 }
@@ -158,6 +159,12 @@ def app_stylesheet(*, dark: bool | None = None) -> str:
         background-color: {COLOR_WHITE};
         border: 1px solid #e7b4bc;
         border-left: 4px solid #dc3545;
+        border-radius: 10px;
+    }}
+    QFrame#FlaggedCard[allClear="true"] {{
+        background-color: {COLOR_WHITE};
+        border: 1px solid #b9e3cc;
+        border-left: 4px solid #259659;
         border-radius: 10px;
     }}
     QFrame#DropZone {{
