@@ -4,6 +4,8 @@
 
 It inspects incoming software archives, pending APT upgrades, and Flatpak updates **before anything is unpacked or executed**—surfacing provenance, maintainer/install script behavior, persistence hooks, native binary deltas, Flatpak sandbox permission changes, and hidden/high-entropy Electron `.asar` payloads.
 
+![DoorScan Inbox / Triage Dashboard](docs/inbox-dashboard.png)
+
 ---
 
 ## Key Features
@@ -59,7 +61,7 @@ sudo apt install python3-pyqt6 squashfs-tools zstd libnotify-bin
 Clone the repository and run the idempotent per-user installer:
 
 ```bash
-git clone https://github.com/<your-username>/DoorScan.git
+git clone https://github.com/ccsimenson/DoorScan.git
 cd DoorScan
 ./packaging/install-user.sh
 ```
