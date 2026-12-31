@@ -31,7 +31,7 @@ PYTHONPATH=src python3 -m doorscan apt-check --download
 # View local audit history
 PYTHONPATH=src python3 -m doorscan history
 
-# Watch ~/Downloads and ~/Downloads/deb_files
+# Watch ~/Downloads, ~/Downloads/deb_files, and ~/Downloads/gz_files
 PYTHONPATH=src python3 -m doorscan watch
 
 # Launch the native PyQt6 desktop UI (Stage 2)

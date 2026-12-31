@@ -370,7 +370,7 @@ def build_parser() -> argparse.ArgumentParser:
     # downloads
     p_dl = sub.add_parser(
         "downloads",
-        help="List archives in ~/Downloads and ~/Downloads/deb_files with audit and dpkg install status",
+        help="List archives in ~/Downloads, deb_files, and gz_files with audit and dpkg install status",
     )
     p_dl.add_argument("--dir", action="append", help="Directory to scan (repeatable)")
     p_dl.add_argument("--json", action="store_true", help="Output JSON")

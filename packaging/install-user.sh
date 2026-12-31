@@ -60,7 +60,7 @@ After=graphical-session.target
 
 [Service]
 Type=simple
-ExecStart=${BIN_DIR}/doorscan watch --dir %h/Downloads --dir %h/Downloads/deb_files
+ExecStart=${BIN_DIR}/doorscan watch --dir %h/Downloads --dir %h/Downloads/deb_files --dir %h/Downloads/gz_files
 Restart=on-failure
 RestartSec=5
 

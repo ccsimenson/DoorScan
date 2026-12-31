@@ -4,7 +4,7 @@ After=graphical-session.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/env PYTHONPATH=/home/corysimenson/Coding_Projects/DoorScan/src python3 -m doorscan watch --dir %h/Downloads --dir %h/Downloads/deb_files
+ExecStart=/usr/bin/env PYTHONPATH=/home/corysimenson/Coding_Projects/DoorScan/src python3 -m doorscan watch --dir %h/Downloads --dir %h/Downloads/deb_files --dir %h/Downloads/gz_files
 Restart=on-failure
 RestartSec=5
 

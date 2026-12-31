@@ -7,6 +7,7 @@ Description=Watch ~/Downloads for new software archives (DoorScan)
 [Path]
 PathModified=%h/Downloads
 PathModified=%h/Downloads/deb_files
+PathModified=%h/Downloads/gz_files
 
 [Install]
 WantedBy=default.target

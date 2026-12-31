@@ -111,7 +111,9 @@ class TestDownloadsScanner(unittest.TestCase):
             d = Path(tmp)
             dl = d / "Downloads"
             deb_sub = dl / "deb_files"
+            gz_sub = dl / "gz_files"
             deb_sub.mkdir(parents=True)
+            gz_sub.mkdir(parents=True)
             store = HistoryStore(d / "history.db")
 
             # Audited v1 in Downloads/deb_files
@@ -132,9 +134,9 @@ class TestDownloadsScanner(unittest.TestCase):
                 files={"/usr/share/myapp/a.txt": b"v2"},
             )
             (dl / "partial.deb.crdownload").write_bytes(b"incomplete")
-            tar1 = build_tarball(dl / "tool-2.0.0.tar.zst", {"tool/bin/run": b"#!/bin/sh\n"}, fmt="tar.zst")
+            tar1 = build_tarball(gz_sub / "tool-2.0.0.tar.zst", {"tool/bin/run": b"#!/bin/sh\n"}, fmt="tar.zst")
 
-            items = scan_download_directories([dl, deb_sub], store=store)
+            items = scan_download_directories([dl, deb_sub, gz_sub], store=store)
             by_name = {it.filename: it for it in items}
 
             self.assertEqual(set(by_name.keys()), {deb1.name, deb2.name, tar1.name})

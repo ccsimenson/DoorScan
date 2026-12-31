@@ -1,4 +1,4 @@
-"""Read-only scanner for downloaded software archives in ~/Downloads and ~/Downloads/deb_files."""
+"""Read-only scanner for downloaded software archives in ~/Downloads, deb_files, and gz_files."""
 
 from __future__ import annotations
 

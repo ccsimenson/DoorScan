@@ -40,7 +40,11 @@ TEMP_DOWNLOAD_SUFFIXES: tuple[str, ...] = (
 
 def default_watch_dirs() -> list[Path]:
     home = Path.home()
-    return [home / "Downloads", home / "Downloads" / "deb_files"]
+    return [
+        home / "Downloads",
+        home / "Downloads" / "deb_files",
+        home / "Downloads" / "gz_files",
+    ]
 
 
 def should_audit_path(path: Path | str) -> bool:
